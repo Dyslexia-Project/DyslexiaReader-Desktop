@@ -44,6 +44,12 @@ enum class ReaderMode {
     Focus
 };
 
+enum class DesktopLayoutVariant {
+    StandaloneWindow = 1,
+    FloatingSnippetCard = 2,
+    SidecarDock = 3
+};
+
 enum class PlaybackState {
     Idle,
     Loading,

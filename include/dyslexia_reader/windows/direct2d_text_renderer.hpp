@@ -19,6 +19,14 @@ namespace dyslexia_reader::windows {
 
 class InMemoryFontCollection;
 
+enum class SidecarCategory {
+    None = 0,
+    Typography = 1,
+    Aids = 2,
+    Audio = 3,
+    Tools = 4
+};
+
 class Direct2DTextRenderer final : public ITextRenderer {
 public:
     explicit Direct2DTextRenderer(IFontLoader& fontLoader,
@@ -34,6 +42,18 @@ public:
     HWND hwnd() const noexcept { return hwnd_; }
     void set_mode(ReaderMode mode);
     ReaderMode mode() const noexcept { return mode_; }
+    void set_layout_variant(DesktopLayoutVariant variant);
+    [[nodiscard]] DesktopLayoutVariant layout_variant() const noexcept {
+        return layoutVariant_;
+    }
+    void set_sidecar_collapsed(bool collapsed);
+    [[nodiscard]] bool is_sidecar_collapsed() const noexcept {
+        return dockCollapsed_;
+    }
+    void set_sidecar_category(SidecarCategory category);
+    [[nodiscard]] SidecarCategory sidecar_category() const noexcept {
+        return sidecarCategory_;
+    }
     void set_hide_on_close(bool hideOnClose) noexcept {
         hideOnClose_ = hideOnClose;
     }
@@ -76,6 +96,14 @@ public:
     void set_on_word_cloud_requested(std::function<void()> cb) {
         onWordCloudRequested_ = std::move(cb);
         sync_toolbar_controls();
+    }
+
+    void set_on_switch_layout_requested(
+        std::function<void(DesktopLayoutVariant)> cb) {
+        onSwitchLayoutRequested_ = std::move(cb);
+        if (layoutButton_ != nullptr) {
+            EnableWindow(layoutButton_, onSwitchLayoutRequested_ ? TRUE : FALSE);
+        }
     }
 
     void set_document(const ReadingDocument& document) override;
@@ -140,6 +168,13 @@ private:
     void draw_word_cursor(bool underText) const;
     void sync_platform_button_state() const;
     void show_platform_menu();
+    void show_layout_menu();
+    void show_audio_category_menu(HWND anchorButton);
+    void show_text_category_menu(HWND anchorButton);
+    void show_aids_category_menu(HWND anchorButton);
+    void show_tools_category_menu(HWND anchorButton);
+    [[nodiscard]] float current_toolbar_height_dip() const noexcept;
+    [[nodiscard]] std::wstring build_reading_stats_text() const;
     void draw_toolbar_button(const DRAWITEMSTRUCT* dis) const;
     void rebuild_text_layout();
     void discard_device_resources() noexcept;
@@ -174,6 +209,13 @@ private:
     static constexpr int kPlatformControlId = 1019;
     static constexpr int kDefineWordControlId = 1020;
     static constexpr int kWordCloudControlId = 1021;
+    static constexpr int kLayoutControlId = 1022;
+    static constexpr int kCatAudioControlId = 1023;
+    static constexpr int kCatTextControlId = 1024;
+    static constexpr int kCatAidsControlId = 1025;
+    static constexpr int kCatToolsControlId = 1026;
+    static constexpr int kCloseVariantControlId = 1027;
+    static constexpr int kDockCollapseControlId = 1028;
     static constexpr UINT kSpeechEventMessage = WM_APP + 0x31;
 
     struct SpeechDispatchState {
@@ -253,6 +295,13 @@ private:
     HWND captureButton_ = nullptr;
     HWND clipboardButton_ = nullptr;
     HWND platformButton_ = nullptr;
+    HWND layoutButton_ = nullptr;
+    HWND catAudioButton_ = nullptr;
+    HWND catTextButton_ = nullptr;
+    HWND catAidsButton_ = nullptr;
+    HWND catToolsButton_ = nullptr;
+    HWND closeVariantButton_ = nullptr;
+    HWND dockCollapseButton_ = nullptr;
     HWND lineWidthTrackbar_ = nullptr;
     HWND lineWidthLabel_ = nullptr;
     HWND shortcutHintLabel_ = nullptr;
@@ -270,6 +319,11 @@ private:
     bool hideOnClose_ = false;
     bool hasFloatingBounds_ = false;
     RECT floatingBounds_{};
+    DesktopLayoutVariant layoutVariant_ = DesktopLayoutVariant::StandaloneWindow;
+    SidecarCategory sidecarCategory_ = SidecarCategory::None;
+    bool dockCollapsed_ = false;
+    bool hasSnippetBounds_ = false;
+    RECT snippetBounds_{};
     std::function<void(const ReadingProfile&)> onProfileChanged_;
     std::function<void(ReaderMode)> onModeChanged_;
     std::function<void()> onCaptureRequested_;
@@ -279,6 +333,7 @@ private:
     std::function<void()> onOpenWebPlaygroundRequested_;
     std::function<void()> onDefineWordRequested_;
     std::function<void()> onWordCloudRequested_;
+    std::function<void(DesktopLayoutVariant)> onSwitchLayoutRequested_;
 
     std::pair<float, float> text_column_metrics() const;
     float content_height_dip() const;

@@ -236,6 +236,40 @@ int main() {
     CHECK(pumpMessages() < 1000);
     CHECK(pumpMessages() == 0);
 
+    // Exercise Variant 2 (FloatingSnippetCard) and Variant 3 (SidecarDock + Category Drawers).
+    renderer.set_layout_variant(DesktopLayoutVariant::FloatingSnippetCard);
+    CHECK(renderer.layout_variant() == DesktopLayoutVariant::FloatingSnippetCard);
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    CHECK(pumpMessages() < 1000);
+    CHECK(renderer.layout_snapshot().words.size() >= 6);
+
+    renderer.set_layout_variant(DesktopLayoutVariant::SidecarDock);
+    CHECK(renderer.layout_variant() == DesktopLayoutVariant::SidecarDock);
+    for (SidecarCategory cat :
+         {SidecarCategory::Typography, SidecarCategory::Aids,
+          SidecarCategory::Audio, SidecarCategory::Tools,
+          SidecarCategory::None}) {
+        renderer.set_sidecar_category(cat);
+        CHECK(renderer.sidecar_category() == cat);
+        RedrawWindow(hwnd, nullptr, nullptr,
+                     RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        CHECK(pumpMessages() < 1000);
+    }
+    renderer.set_sidecar_collapsed(true);
+    CHECK(renderer.is_sidecar_collapsed());
+    CHECK(pumpMessages() < 1000);
+    renderer.set_sidecar_collapsed(false);
+    CHECK(!renderer.is_sidecar_collapsed());
+    CHECK(pumpMessages() < 1000);
+
+    renderer.set_layout_variant(DesktopLayoutVariant::StandaloneWindow);
+    CHECK(renderer.layout_variant() == DesktopLayoutVariant::StandaloneWindow);
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    CHECK(pumpMessages() < 1000);
+    CHECK(pumpMessages() == 0);
+
     // Verify hide-on-close sends SW_HIDE rather than quitting/destroying.
     SendMessageW(hwnd, WM_CLOSE, 0, 0);
     CHECK(IsWindow(hwnd) != FALSE);

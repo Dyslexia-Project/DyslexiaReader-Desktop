@@ -378,6 +378,27 @@ public:
         return hwnd_ != nullptr;
     }
 
+    DesktopLayoutVariant active_layout() const noexcept {
+        return renderer_.layout_variant();
+    }
+
+    void switch_layout(DesktopLayoutVariant variant) {
+        renderer_.set_layout_variant(variant);
+        show_and_focus_reader();
+
+        const wchar_t* layoutName = L"1. Standalone Studio Window";
+        if (variant == DesktopLayoutVariant::FloatingSnippetCard) {
+            layoutName = L"2. In-Situ Snippet Card (Photo Pill & Submenus)";
+        } else if (variant == DesktopLayoutVariant::SidecarDock) {
+            layoutName = L"3. Sidecar Reading Dock (Edge Pinned & Drawers)";
+        }
+        tray_.show_notification(L"Layout Switched", layoutName, false);
+    }
+
+    bool is_any_visible() const {
+        return renderer_.is_visible();
+    }
+
     void request_capture() const {
         if (hwnd_ != nullptr) {
             PostMessageW(hwnd_, kMsgStartCapture, 0, 0);
@@ -921,6 +942,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
             [&coordinator]() { coordinator.define_selected_word(); });
         renderer.set_on_word_cloud_requested(
             [&coordinator]() { coordinator.open_word_cloud(); });
+        renderer.set_on_switch_layout_requested(
+            [&coordinator](DesktopLayoutVariant v) {
+                coordinator.switch_layout(v);
+            });
 
         renderer.create_reader_window(instance);
 
@@ -947,10 +972,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
             coordinator.open_web_playground();
         };
         trayCallbacks.onExitRequested = []() { PostQuitMessage(0); };
-        trayCallbacks.isReaderVisible = [&renderer]() {
-            return renderer.is_visible();
+        trayCallbacks.isReaderVisible = [&coordinator]() {
+            return coordinator.is_any_visible();
         };
         trayCallbacks.currentMode = [&renderer]() { return renderer.mode(); };
+        trayCallbacks.onSwitchLayoutRequested = [&coordinator](DesktopLayoutVariant v) {
+            coordinator.switch_layout(v);
+        };
+        trayCallbacks.currentLayoutVariant = [&coordinator]() {
+            return coordinator.active_layout();
+        };
 
         if (!tray.create(instance, std::move(trayCallbacks))) {
             OutputDebugStringA(
@@ -971,7 +1002,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         }
 
         if (!has_minimized_flag(cmdLine)) {
-            renderer.show(showCommand == SW_HIDE ? SW_SHOW : showCommand);
+            coordinator.show_and_focus_reader();
         }
 
         MSG msg{};

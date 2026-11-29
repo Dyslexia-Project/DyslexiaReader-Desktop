@@ -28,6 +28,8 @@ struct TrayCallbacks {
     std::function<void()> onExitRequested;
     std::function<bool()> isReaderVisible;
     std::function<ReaderMode()> currentMode;
+    std::function<void(DesktopLayoutVariant)> onSwitchLayoutRequested;
+    std::function<DesktopLayoutVariant()> currentLayoutVariant;
 };
 
 class WindowsTrayShell final {

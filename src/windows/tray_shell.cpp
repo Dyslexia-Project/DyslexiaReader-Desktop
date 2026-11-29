@@ -25,6 +25,9 @@ constexpr UINT kCmdExit = 4005;
 constexpr UINT kCmdImportShareCode = 4006;
 constexpr UINT kCmdShareProfile = 4007;
 constexpr UINT kCmdOpenWebPlayground = 4008;
+constexpr UINT kCmdLayoutVariant1 = 4011;
+constexpr UINT kCmdLayoutVariant2 = 4012;
+constexpr UINT kCmdLayoutVariant3 = 4013;
 
 struct HotkeySpec {
     int id;
@@ -207,6 +210,26 @@ void WindowsTrayShell::show_context_menu() const {
                 mode == ReaderMode::Focus ? L"Switch to Floating Mode"
                                           : L"Switch to Focus Mode");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+
+    HMENU layoutSubMenu = CreatePopupMenu();
+    const DesktopLayoutVariant activeVariant =
+        callbacks_.currentLayoutVariant
+            ? callbacks_.currentLayoutVariant()
+            : DesktopLayoutVariant::StandaloneWindow;
+
+    AppendMenuW(layoutSubMenu,
+                MF_STRING | (activeVariant == DesktopLayoutVariant::StandaloneWindow ? MF_CHECKED : 0),
+                kCmdLayoutVariant1, L"1. Standalone Window (Current)");
+    AppendMenuW(layoutSubMenu,
+                MF_STRING | (activeVariant == DesktopLayoutVariant::FloatingSnippetCard ? MF_CHECKED : 0),
+                kCmdLayoutVariant2, L"2. In-Situ Snippet Card (Photo Format)");
+    AppendMenuW(layoutSubMenu,
+                MF_STRING | (activeVariant == DesktopLayoutVariant::SidecarDock ? MF_CHECKED : 0),
+                kCmdLayoutVariant3, L"3. Sidecar Reading Dock (Edge Pinned)");
+
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(layoutSubMenu),
+                L"Layout Variant (Design Alternatives)");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdImportShareCode,
                 L"Import Profile by Share Code...");
     AppendMenuW(menu, MF_STRING, kCmdShareProfile,
@@ -244,6 +267,21 @@ void WindowsTrayShell::show_context_menu() const {
     case kCmdToggleMode:
         if (callbacks_.onToggleModeRequested) {
             callbacks_.onToggleModeRequested();
+        }
+        break;
+    case kCmdLayoutVariant1:
+        if (callbacks_.onSwitchLayoutRequested) {
+            callbacks_.onSwitchLayoutRequested(DesktopLayoutVariant::StandaloneWindow);
+        }
+        break;
+    case kCmdLayoutVariant2:
+        if (callbacks_.onSwitchLayoutRequested) {
+            callbacks_.onSwitchLayoutRequested(DesktopLayoutVariant::FloatingSnippetCard);
+        }
+        break;
+    case kCmdLayoutVariant3:
+        if (callbacks_.onSwitchLayoutRequested) {
+            callbacks_.onSwitchLayoutRequested(DesktopLayoutVariant::SidecarDock);
         }
         break;
     case kCmdImportShareCode:
