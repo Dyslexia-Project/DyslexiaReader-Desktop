@@ -154,7 +154,7 @@ int main() {
     GetWindowRect(canvas, &canvasScreen);
     POINT canvasTopLeft{canvasScreen.left, canvasScreen.top};
     ScreenToClient(hwnd, &canvasTopLeft);
-    CHECK(canvasTopLeft.y > 80);  // Toolbar strip remains separate above canvas.
+    CHECK(canvasTopLeft.y >= 44);  // Calm Studio toolbar strip remains separate above canvas.
 
     ShowWindow(hwnd, SW_MINIMIZE);
     CHECK(pumpMessages() < 1000);

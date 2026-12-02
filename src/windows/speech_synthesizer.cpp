@@ -9,6 +9,7 @@
 #include <winrt/base.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -16,9 +17,11 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace dyslexia_reader::windows {
 namespace {
@@ -60,6 +63,296 @@ void validate_rate(float rate) {
         throw ReaderError(ReaderErrorCode::SpeechUnavailable,
                           "Speech rate must be between 0.5x and 2.0x");
     }
+}
+
+struct SsmlOffsetSpan {
+    TextOffset ssmlStart = 0;
+    TextOffset ssmlEnd = 0;
+    TextOffset origStart = 0;
+    TextOffset origEnd = 0;
+};
+
+struct BuiltSsml {
+    std::wstring xml;
+    std::vector<SsmlOffsetSpan> spans;
+};
+
+bool is_romanian_diacritic(char16_t ch) {
+    switch (ch) {
+    case u'\u0102':
+    case u'\u0103':  // Ă, ă
+    case u'\u00C2':
+    case u'\u00E2':  // Â, â
+    case u'\u00CE':
+    case u'\u00EE':  // Î, î
+    case u'\u0218':
+    case u'\u0219':  // Ș, ș
+    case u'\u021A':
+    case u'\u021B':  // Ț, ț
+    case u'\u015E':
+    case u'\u015F':  // Ş, ş
+    case u'\u0162':
+    case u'\u0163':  // Ţ, ţ
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool is_locale_prefix(const winrt::hstring& locale, const wchar_t* prefix) {
+    std::wstring s(locale.c_str());
+    for (wchar_t& c : s) {
+        if (c >= L'A' && c <= L'Z') {
+            c = static_cast<wchar_t>(c - L'A' + L'a');
+        }
+    }
+    return s.rfind(prefix, 0) == 0;
+}
+
+bool detect_sentence_is_romanian(std::u16string_view sentence, bool defaultRo) {
+    int roScore = 0;
+    int enScore = 0;
+
+    std::string word;
+    const auto scoreWord = [&](const std::string& w) {
+        if (w.empty()) return;
+        static const std::set<std::string> kRoWords = {
+            "si", "este", "sunt", "pentru", "care", "din", "sau", "dar",
+            "pe", "cu", "un", "nu", "mai", "despre", "citire", "limba",
+            "romana", "ajuta", "la", "de", "se", "sa", "ca", "voce",
+            "fereastra", "ecran", "textul", "cand", "doar", "intre", "cu",
+            "prin", "fara", "daca", "bun", "venit", "rapid", "modul"};
+        static const std::set<std::string> kEnWords = {
+            "the", "and", "with", "for", "that", "this", "are", "is",
+            "from", "your", "reading", "screen", "voice", "language",
+            "help", "mode", "focus", "window", "to", "of", "you", "can",
+            "click", "press", "when", "try", "now", "welcome", "switch",
+            "text", "page", "any", "between", "automatically", "symbols"};
+        if (kRoWords.count(w) > 0) roScore += 2;
+        if (kEnWords.count(w) > 0) enScore += 2;
+    };
+
+    for (char16_t ch : sentence) {
+        if (is_romanian_diacritic(ch)) {
+            roScore += 5;
+            if (!word.empty()) {
+                scoreWord(word);
+                word.clear();
+            }
+            continue;
+        }
+        if ((ch >= u'A' && ch <= u'Z') || (ch >= u'a' && ch <= u'z')) {
+            char c = static_cast<char>(ch);
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            word.push_back(c);
+        } else {
+            scoreWord(word);
+            word.clear();
+        }
+    }
+    scoreWord(word);
+
+    if (roScore == enScore) {
+        return defaultRo;
+    }
+    return roScore > enScore;
+}
+
+std::wstring escape_xml_attr(const winrt::hstring& raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        switch (ch) {
+        case L'&': out += L"&amp;"; break;
+        case L'"': out += L"&quot;"; break;
+        case L'<': out += L"&lt;"; break;
+        case L'>': out += L"&gt;"; break;
+        default: out.push_back(ch); break;
+        }
+    }
+    return out;
+}
+
+void append_mapped_segment_to_ssml(BuiltSsml& out, std::u16string_view fullText,
+                                   std::size_t segStart, std::size_t segEnd,
+                                   bool isRo) {
+    const auto pushSpan = [&](TextOffset sStart, TextOffset sEnd,
+                              TextOffset oStart, TextOffset oEnd) {
+        if (!out.spans.empty()) {
+            auto& prev = out.spans.back();
+            const bool prevOneToOne =
+                (prev.ssmlEnd - prev.ssmlStart) == (prev.origEnd - prev.origStart);
+            const bool curOneToOne = (sEnd - sStart) == (oEnd - oStart);
+            if (prevOneToOne && curOneToOne && prev.ssmlEnd == sStart &&
+                prev.origEnd == oStart) {
+                prev.ssmlEnd = sEnd;
+                prev.origEnd = oEnd;
+                return;
+            }
+        }
+        out.spans.push_back({sStart, sEnd, oStart, oEnd});
+    };
+
+    for (std::size_t i = segStart; i < segEnd; ++i) {
+        const char16_t ch = fullText[i];
+        const TextOffset ssmlPos = static_cast<TextOffset>(out.xml.size());
+        const TextOffset origPos = static_cast<TextOffset>(i);
+
+        const wchar_t* subXml = nullptr;
+        switch (ch) {
+        case u'&':
+            subXml = isRo ? L"<sub alias=\"\u0219i\">&amp;</sub>"
+                          : L"<sub alias=\"and\">&amp;</sub>";
+            break;
+        case u'%':
+            subXml = isRo ? L"<sub alias=\"la sut\u0103\">%</sub>"
+                          : L"<sub alias=\"percent\">%</sub>";
+            break;
+        case u'@':
+            subXml = isRo ? L"<sub alias=\"arond\">@</sub>"
+                          : L"<sub alias=\"at\">@</sub>";
+            break;
+        case u'\u20AC':  // €
+            subXml = L"<sub alias=\"euro\">\u20AC</sub>";
+            break;
+        case u'+':
+            subXml = L"<sub alias=\"plus\">+</sub>";
+            break;
+        case u'=':
+            subXml = isRo ? L"<sub alias=\"egal\">=</sub>"
+                          : L"<sub alias=\"equals\">=</sub>";
+            break;
+        case u'<':
+            subXml = L"&lt;";
+            break;
+        case u'>':
+            subXml = L"&gt;";
+            break;
+        case u'"':
+            subXml = L"&quot;";
+            break;
+        case u'\'':
+            subXml = L"&apos;";
+            break;
+        default:
+            break;
+        }
+
+        if (subXml != nullptr) {
+            out.xml += subXml;
+            pushSpan(ssmlPos, static_cast<TextOffset>(out.xml.size()),
+                     origPos, origPos + 1);
+        } else {
+            out.xml.push_back(static_cast<wchar_t>(ch));
+            pushSpan(ssmlPos, static_cast<TextOffset>(out.xml.size()),
+                     origPos, origPos + 1);
+        }
+    }
+}
+
+BuiltSsml build_symbol_and_bilingual_ssml(
+    std::u16string_view text,
+    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& primaryVoice,
+    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& enVoice,
+    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& roVoice,
+    bool bilingualAuto) {
+    BuiltSsml out;
+    out.xml.reserve(text.size() * 2 + 256);
+
+    const bool primaryIsRo =
+        primaryVoice && is_locale_prefix(primaryVoice.Language(), L"ro");
+    const std::wstring rootLang =
+        primaryVoice ? escape_xml_attr(primaryVoice.Language()) : L"en-US";
+    out.xml += L"<speak version=\"1.0\" "
+               L"xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"";
+    out.xml += rootLang;
+    out.xml += L"\">";
+
+    if (!bilingualAuto) {
+        append_mapped_segment_to_ssml(out, text, 0, text.size(), primaryIsRo);
+        out.xml += L"</speak>";
+        return out;
+    }
+
+    // Split by sentence/newline boundaries so mixed EN + RO passages switch
+    // seamlessly between the installed English and Romanian voices.
+    std::size_t segStart = 0;
+    bool prevIsRo = primaryIsRo;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char16_t ch = text[i];
+        const bool isBreak =
+            ch == u'\n' ||
+            ((ch == u'.' || ch == u'!' || ch == u'?') &&
+             (i + 1 == text.size() || text[i + 1] == u' ' ||
+              text[i + 1] == u'\n' || text[i + 1] == u'\r'));
+        if (!isBreak && i + 1 < text.size()) {
+            continue;
+        }
+        const std::size_t segEnd = i + 1;
+        const std::u16string_view slice =
+            text.substr(segStart, segEnd - segStart);
+        const bool segIsRo = detect_sentence_is_romanian(slice, prevIsRo);
+        prevIsRo = segIsRo;
+
+        const auto& voiceToUse =
+            segIsRo ? (roVoice ? roVoice : primaryVoice)
+                    : (enVoice ? enVoice : primaryVoice);
+        if (voiceToUse) {
+            out.xml += L"<voice name=\"";
+            out.xml += escape_xml_attr(voiceToUse.DisplayName());
+            out.xml += L"\">";
+            append_mapped_segment_to_ssml(out, text, segStart, segEnd, segIsRo);
+            out.xml += L"</voice>";
+        } else {
+            append_mapped_segment_to_ssml(out, text, segStart, segEnd, segIsRo);
+        }
+        segStart = segEnd;
+    }
+
+    out.xml += L"</speak>";
+    return out;
+}
+
+std::optional<TextRange> map_ssml_range_to_original(
+    const std::vector<SsmlOffsetSpan>& spans, TextOffset ssmlStart,
+    TextOffset ssmlEnd, TextOffset origLength) {
+    if (spans.empty()) {
+        if (ssmlEnd <= origLength && ssmlEnd >= ssmlStart) {
+            return TextRange{ssmlStart, ssmlEnd - ssmlStart};
+        }
+        return std::nullopt;
+    }
+
+    const auto mapPos = [&spans](TextOffset pos, bool isEnd) -> std::optional<TextOffset> {
+        auto it = std::upper_bound(
+            spans.begin(), spans.end(), pos,
+            [](TextOffset value, const SsmlOffsetSpan& s) {
+                return value < s.ssmlEnd;
+            });
+        if (it == spans.end()) {
+            return spans.back().origEnd;
+        }
+        if (pos < it->ssmlStart) {
+            return isEnd ? it->origStart : it->origStart;
+        }
+        const TextOffset sLen = it->ssmlEnd - it->ssmlStart;
+        const TextOffset oLen = it->origEnd - it->origStart;
+        if (sLen == oLen) {
+            return it->origStart + (pos - it->ssmlStart);
+        }
+        return isEnd ? it->origEnd : it->origStart;
+    };
+
+    const auto oStart = mapPos(ssmlStart, false);
+    const auto oEnd = mapPos(ssmlEnd, true);
+    if (!oStart.has_value() || !oEnd.has_value() || *oStart > origLength) {
+        return std::nullopt;
+    }
+    const TextOffset clampedEnd = std::min(origLength, std::max(*oStart, *oEnd));
+    if (clampedEnd <= *oStart) {
+        return TextRange{*oStart, std::min<TextOffset>(1, origLength - *oStart)};
+    }
+    return TextRange{*oStart, clampedEnd - *oStart};
 }
 
 }  // namespace
@@ -267,11 +560,26 @@ private:
             synthesizer.Options().IncludeWordBoundaryMetadata(true);
             synthesizer.Options().IncludeSentenceBoundaryMetadata(true);
 
-            if (!voiceId.empty()) {
+            const bool bilingualAuto = (voiceId == "auto:en+ro");
+            const auto availableVoices = SpeechSynthesizer::AllVoices();
+            winrt::Windows::Media::SpeechSynthesis::VoiceInformation
+                selectedVoice{nullptr};
+            winrt::Windows::Media::SpeechSynthesis::VoiceInformation
+                enVoice{nullptr};
+            winrt::Windows::Media::SpeechSynthesis::VoiceInformation
+                roVoice{nullptr};
+
+            for (const auto& voice : availableVoices) {
+                if (!enVoice && is_locale_prefix(voice.Language(), L"en")) {
+                    enVoice = voice;
+                }
+                if (!roVoice && is_locale_prefix(voice.Language(), L"ro")) {
+                    roVoice = voice;
+                }
+            }
+
+            if (!bilingualAuto && !voiceId.empty()) {
                 const auto requestedVoice = winrt::to_hstring(voiceId);
-                const auto availableVoices = SpeechSynthesizer::AllVoices();
-                winrt::Windows::Media::SpeechSynthesis::VoiceInformation
-                    selectedVoice{nullptr};
                 for (const auto& voice : availableVoices) {
                     if (voice.Id() == requestedVoice) {
                         selectedVoice = voice;
@@ -284,21 +592,59 @@ private:
                                       "no longer available");
                 }
                 synthesizer.Voice(selectedVoice);
+            } else {
+                selectedVoice = synthesizer.Voice();
+                if (!selectedVoice && enVoice) {
+                    selectedVoice = enVoice;
+                } else if (!selectedVoice && roVoice) {
+                    selectedVoice = roVoice;
+                }
             }
 
-            const auto input = winrt::hstring(
-                reinterpret_cast<const wchar_t*>(text.data()),
-                static_cast<winrt::hstring::size_type>(text.size()));
-            auto operation = synthesizer.SynthesizeTextToStreamAsync(input);
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!is_current(generation)) {
-                    operation.Cancel();
-                    return;
+            const BuiltSsml built = build_symbol_and_bilingual_ssml(
+                text, selectedVoice, enVoice, roVoice, bilingualAuto);
+            std::shared_ptr<std::vector<SsmlOffsetSpan>> ssmlSpans;
+            SpeechSynthesisStream stream{nullptr};
+
+            try {
+                const auto ssmlInput = winrt::hstring(
+                    built.xml.data(),
+                    static_cast<winrt::hstring::size_type>(built.xml.size()));
+                auto operation =
+                    synthesizer.SynthesizeSsmlToStreamAsync(ssmlInput);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!is_current(generation)) {
+                        operation.Cancel();
+                        return;
+                    }
+                    synthesisOperation_ = operation;
                 }
-                synthesisOperation_ = operation;
+                stream = operation.get();
+                ssmlSpans =
+                    std::make_shared<std::vector<SsmlOffsetSpan>>(built.spans);
+            } catch (const winrt::hresult_error& ssmlErr) {
+                if (ssmlErr.code() == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+                    !is_current(generation)) {
+                    throw;
+                }
+                // Fallback gracefully to plain text synthesis if a voice driver
+                // does not accept SSML voice switching or <sub> tags.
+                const auto input = winrt::hstring(
+                    reinterpret_cast<const wchar_t*>(text.data()),
+                    static_cast<winrt::hstring::size_type>(text.size()));
+                auto operation = synthesizer.SynthesizeTextToStreamAsync(input);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!is_current(generation)) {
+                        operation.Cancel();
+                        return;
+                    }
+                    synthesisOperation_ = operation;
+                }
+                stream = operation.get();
             }
-            SpeechSynthesisStream stream = operation.get();
+
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 synthesisOperation_ = nullptr;
@@ -313,7 +659,7 @@ private:
             MediaPlaybackItem item(source);
             register_timing_tracks(
                 item, baseOffset, static_cast<TextOffset>(text.size()),
-                generation);
+                std::move(ssmlSpans), generation);
 
             MediaPlayer player;
             player.AutoPlay(false);
@@ -358,13 +704,15 @@ private:
     void register_timing_tracks(
         const MediaPlaybackItem& item, TextOffset baseOffset,
         TextOffset inputLength,
+        std::shared_ptr<std::vector<SsmlOffsetSpan>> ssmlSpans,
         std::uint64_t generation) {
         auto registeredTracks = std::make_shared<std::set<std::uint32_t>>();
         auto registeredTracksMutex = std::make_shared<std::mutex>();
         const auto weak = weak_from_this();
         const auto registerTracks =
             [weak, registeredTracks, registeredTracksMutex, baseOffset,
-             inputLength, generation](const MediaPlaybackItem& playbackItem) {
+             inputLength, ssmlSpans, generation](
+                const MediaPlaybackItem& playbackItem) {
                 const auto tracks = playbackItem.TimedMetadataTracks();
                 for (std::uint32_t index = 0; index < tracks.Size(); ++index) {
                     const auto track = tracks.GetAt(index);
@@ -386,8 +734,9 @@ private:
                         }
                     }
                     track.CueEntered(
-                        [weak, baseOffset, inputLength, generation, kind](
-                            const TimedMetadataTrack&, const MediaCueEventArgs& args) {
+                        [weak, baseOffset, inputLength, ssmlSpans, generation,
+                         kind](const TimedMetadataTrack&,
+                               const MediaCueEventArgs& args) {
                             const auto self = weak.lock();
                             if (!self || !self->is_current(generation)) {
                                 return;
@@ -407,11 +756,22 @@ private:
                             if (startValue < 0 || endValue < startValue) {
                                 return;
                             }
-                            const auto start = static_cast<TextOffset>(startValue);
-                            const auto end = static_cast<TextOffset>(endValue);
-                            if (end > inputLength ||
-                                end > std::numeric_limits<TextOffset>::max() -
-                                          baseOffset) {
+                            const auto rawStart =
+                                static_cast<TextOffset>(startValue);
+                            const auto rawEnd =
+                                static_cast<TextOffset>(endValue);
+
+                            std::optional<TextRange> mapped;
+                            if (ssmlSpans && !ssmlSpans->empty()) {
+                                mapped = map_ssml_range_to_original(
+                                    *ssmlSpans, rawStart, rawEnd, inputLength);
+                            } else if (rawEnd <= inputLength) {
+                                mapped = TextRange{rawStart, rawEnd - rawStart};
+                            }
+                            if (!mapped.has_value() ||
+                                mapped->start >
+                                    std::numeric_limits<TextOffset>::max() -
+                                        baseOffset) {
                                 return;
                             }
                             const auto ticks = cue.StartTime().count();
@@ -425,7 +785,8 @@ private:
                                 {SpeechEventKind::MarkReached,
                                  SpeechMark{
                                      kind,
-                                     {baseOffset + start, end - start},
+                                     {baseOffset + mapped->start,
+                                      mapped->length},
                                      milliseconds},
                                  {}});
                         });

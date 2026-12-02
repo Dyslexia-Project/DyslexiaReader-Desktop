@@ -76,48 +76,54 @@ const char* ocr_tag_for_language(ReaderLanguage language) {
 
 ReadingDocument build_welcome_document(
     ReaderLanguage language = ReaderLanguage::English) {
+    if (language == ReaderLanguage::BilingualEnRo) {
+        return build_reading_document_from_utf16(
+            u"Bilingual Mode (English & Rom\u00E2n\u0103) — Smart OCR & Speech.\n\n"
+            u"This mode recognizes mixed English & Romanian text, diacritics (\u0103, \u00E2, \u00EE, \u0219, \u021B), "
+            u"and symbols like &, %, @, and \u20AC.\n\n"
+            u"\u00CEn limba rom\u00E2n\u0103, cititorul pronun\u021B\u0103 simboluri precum & (\"și\"), "
+            u"60% / 40% Sidecar Dock \u0219i comut\u0103 automat vocea \u00EEntre englez\u0103 \u0219i rom\u00E2n\u0103 "
+            u"c\u00E2nd ai vocea Windows Rom\u00E2n\u0103 (Microsoft Andrei) instalat\u0103.\n\n"
+            u"Try pressing Play (Space) now, or capture any bilingual PDF & web page with Ctrl+Shift+R.");
+    }
     if (language == ReaderLanguage::Romanian) {
         return build_reading_document_from_utf16(
             u"Bun venit \u00EEn Dyslexia Reader Desktop (Rom\u00E2n\u0103 & Englez\u0103).\n\n"
             u"Ac\u021Biuni Rapide & Accesibilitate Ferestre (HCI):\n"
-            u"Ap\u0103sa\u021Bi Capture Screen sau scurt\u0103tura global\u0103 Ctrl+Shift+R oriunde \u00Een "
+            u"Ap\u0103sa\u021Bi Snip sau scurt\u0103tura global\u0103 Ctrl+Shift+R oriunde \u00Een "
             u"Windows pentru a decupa text de pe ecran cu OCR offline \u00Een limba rom\u00E2n\u0103 "
-            u"(cu suport complet pentru diacritice: \u0103, \u00E2, \u00EE, \u0219, \u021B) sau englez\u0103.\n\n"
-            u"Ap\u0103sa\u021Bi Paste Text (Ctrl+Shift+V) pentru a \u00Eenc\u0103rca instantaneu text din "
-            u"Clipboard. C\u00E2nd fereastra principal\u0103 este ascuns\u0103 (Ctrl+Shift+D), pastila "
-            u"lateral\u0103 Quick-Access r\u0103m\u00E2ne lipit\u0103 pe marginea ecranului (Legea lui Fitts) "
-            u"pentru acces dintr-un singur click.\n\n"
+            u"(cu suport complet pentru diacritice: \u0103, \u00E2, \u00EE, \u0219, \u021B) \u0219i simboluri (&, %, \u20AC).\n\n"
+            u"Ap\u0103sa\u021Bi Paste (Ctrl+Shift+V) pentru a \u00Eenc\u0103rca instantaneu text din "
+            u"Clipboard. C\u00E2nd fereastra principal\u0103 este ascuns\u0103 sau minimizat\u0103, "
+            u"aplica\u021Bia din fundal revine automat la dimensiunea original\u0103, iar pastila "
+            u"Quick-Access r\u0103m\u00E2ne pe marginea ecranului (Legea lui Fitts).\n\n"
             u"Cele 3 Paradigme Ergonomice de Fereastr\u0103 (Alt+1 / Alt+2 / Alt+3):\n"
-            u"Comuta\u021Bi instantaneu \u00Eentre Fereastra Studio (Alt+1), Cardul Flotant In-Situ "
-            u"ancorat l\u00E2ng\u0103 zona scanat\u0103 (Alt+2) \u0219i Sidecar Dock 70/30 Split-Screen "
-            u"(Alt+3), care aliniaz\u0103 automat documentul PDF sau browserul \u00Een st\u00E2nga f\u0103r\u0103 "
-            u"suprapunere.\n\n"
+            u"Comuta\u021Bi instantaneu \u00Eentre Fereastra Studio Calm\u0103 (Alt+1), Cardul Flotant In-Situ "
+            u"ancorat l\u00E2ng\u0103 zona scanat\u0103 (Alt+2) \u0219i Sidecar Dock 60/40 Split-Screen "
+            u"(Alt+3), unde aplica\u021Bia dvs. ocup\u0103 60% \u00Een st\u00E2nga \u0219i cititorul 40% \u00Een dreapta.\n\n"
             u"Control Direct, Zoom & Dic\u021Bionar pe Tab-uri:\n"
             u"Folosi\u021Bi Ctrl + Roti\u021Ba Mouse-ului (sau Ctrl + +/-) pentru m\u0103rire live, "
-            u"butonul Simplu (Ctrl+Shift+T) pentru a reduce aglomerarea vizual\u0103, F1 pentru "
-            u"lista scurt\u0103turilor \u0219i Click-Dreapta (sau tasta D) pe orice cuv\u00E2nt pentru "
-            u"dic\u021Bionarul pe tab-uri ancorat lateral.");
+            u"butonul Panou + (Ctrl+Shift+T) pentru cursoare avansate, F1 pentru lista scurt\u0103turilor "
+            u"\u0219i Click-Dreapta (sau tasta D) pe orice cuv\u00E2nt pentru dic\u021Bionar.");
     }
     return build_reading_document_from_utf16(
         u"Welcome to Dyslexia Reader Desktop (English & Rom\u00E2n\u0103).\n\n"
-        u"Quick Actions & Window Accessibility (HCI):\n"
-        u"Click Capture Screen or press Ctrl+Shift+R anywhere on Windows to "
-        u"select text from your screen with offline English & Romanian OCR. "
-        u"Switch languages anytime via the EN / RO toolbar button or Tray menu.\n\n"
-        u"Click Paste Text or press Ctrl+Shift+V to load clipboard text. When "
-        u"you close or hide this window (Ctrl+Shift+D), the screen-edge "
-        u"Quick-Access Pill stays one click away (Fitts's Law) without hunting "
-        u"in the system tray.\n\n"
+        u"Quick Actions & Calm Window Accessibility (HCI):\n"
+        u"Click Snip or press Ctrl+Shift+R anywhere on Windows to select text "
+        u"from your screen with offline English, Romanian, or Bilingual (EN+RO) "
+        u"OCR — including diacritics & symbols (&, %, \u20AC).\n\n"
+        u"Click Paste (Ctrl+Shift+V) to load clipboard text. When you minimize "
+        u"or hide this window (Ctrl+Shift+D), your background app automatically "
+        u"returns to its original size and the screen-edge Quick-Access Pill "
+        u"stays one click away (Fitts's Law).\n\n"
         u"3 Ergonomic Window Paradigms (Alt+1 / Alt+2 / Alt+3):\n"
-        u"Switch instantly between Standalone Studio (Alt+1), Context-Anchored "
-        u"In-Situ Snippet (Alt+2), and 70/30 Split-Screen Sidecar Dock (Alt+3), "
-        u"which automatically tiles your active PDF or browser beside the dock "
-        u"with zero window overlap.\n\n"
-        u"Direct Zoom, Progressive Toolbar & Tabbed Dictionary:\n"
-        u"Hold Ctrl + MouseWheel (or Ctrl + +/-) to scale font size live, press "
-        u"Simple (Ctrl+Shift+T) for a calm 1-row toolbar, press F1 for the "
-        u"shortcut cheat-sheet, and Right-Click or press D on any word to open "
-        u"the non-occluding Tabbed Dictionary.");
+        u"Switch instantly between Calm Standalone Studio (Alt+1), Context-Anchored "
+        u"In-Situ Snippet (Alt+2), and 60/40 Split-Screen Sidecar Dock (Alt+3), "
+        u"giving 60% to your PDF or browser and 40% to Dyslexia Reader.\n\n"
+        u"Direct Zoom, Grouped Controls & Tabbed Dictionary:\n"
+        u"Hold Ctrl + MouseWheel (or Ctrl + +/-) to zoom live, use Text / Aids / "
+        u"Audio / Tools menus (or click Sliders for full controls), press F1 for "
+        u"shortcuts, and Right-Click or press D on any word for definitions.");
 }
 
 class QuickAccessPillWindow final {
@@ -816,11 +822,30 @@ public:
         }
     }
 
+    void restore_tiled_companion() {
+        if (!savedCompanion_.hasPlacement) {
+            return;
+        }
+        HWND target = savedCompanion_.hwnd;
+        WINDOWPLACEMENT original = savedCompanion_.placement;
+        savedCompanion_ = {};
+        if (target != nullptr && IsWindow(target) && !IsIconic(target)) {
+            SetWindowPlacement(target, &original);
+        }
+    }
+
     void tile_companion_for_sidecar(const RECT& sidecarRect) {
+        if (sidecarRect.right <= sidecarRect.left ||
+            sidecarRect.bottom <= sidecarRect.top) {
+            restore_tiled_companion();
+            return;
+        }
         if (!uiState_.autoTileSidecar ||
             renderer_.layout_variant() != DesktopLayoutVariant::SidecarDock ||
             renderer_.is_sidecar_collapsed() ||
-            renderer_.mode() == ReaderMode::Focus) {
+            renderer_.mode() == ReaderMode::Focus ||
+            !renderer_.is_visible() ||
+            (renderer_.hwnd() != nullptr && IsIconic(renderer_.hwnd()))) {
             return;
         }
         remember_external_foreground_window();
@@ -853,11 +878,45 @@ public:
         if (availW < 360 || availH < 280) {
             return;
         }
+        if (!savedCompanion_.hasPlacement || savedCompanion_.hwnd != target) {
+            if (savedCompanion_.hasPlacement && savedCompanion_.hwnd != target) {
+                restore_tiled_companion();
+            }
+            WINDOWPLACEMENT wp{};
+            wp.length = sizeof(wp);
+            if (GetWindowPlacement(target, &wp)) {
+                savedCompanion_.hwnd = target;
+                savedCompanion_.placement = wp;
+                savedCompanion_.hasPlacement = true;
+            }
+        }
         if (IsZoomed(target)) {
             ShowWindow(target, SW_RESTORE);
         }
         SetWindowPos(target, nullptr, mi.rcWork.left, mi.rcWork.top, availW,
                      availH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void handle_visibility_changed(bool activeVisible) {
+        if (!activeVisible) {
+            if (!captureActive_) {
+                restore_tiled_companion();
+            }
+            const bool shouldShowPill =
+                uiState_.quickAccessPill && !captureActive_;
+            quickPill_.set_visible(shouldShowPill);
+            return;
+        }
+        quickPill_.set_visible(false);
+        if (renderer_.layout_variant() == DesktopLayoutVariant::SidecarDock &&
+            !renderer_.is_sidecar_collapsed() &&
+            renderer_.mode() != ReaderMode::Focus &&
+            renderer_.hwnd() != nullptr) {
+            RECT rc{};
+            if (GetWindowRect(renderer_.hwnd(), &rc)) {
+                tile_companion_for_sidecar(rc);
+            }
+        }
     }
 
     void persist_ui_state() {
@@ -889,8 +948,11 @@ public:
     void toggle_auto_tile() {
         uiState_.autoTileSidecar = !uiState_.autoTileSidecar;
         persist_ui_state();
-        if (uiState_.autoTileSidecar &&
-            renderer_.layout_variant() == DesktopLayoutVariant::SidecarDock &&
+        if (!uiState_.autoTileSidecar) {
+            restore_tiled_companion();
+            return;
+        }
+        if (renderer_.layout_variant() == DesktopLayoutVariant::SidecarDock &&
             renderer_.hwnd() != nullptr) {
             RECT rc{};
             if (GetWindowRect(renderer_.hwnd(), &rc)) {
@@ -921,6 +983,9 @@ public:
     }
 
     void switch_layout(DesktopLayoutVariant variant) {
+        if (variant != DesktopLayoutVariant::SidecarDock) {
+            restore_tiled_companion();
+        }
         remember_external_foreground_window();
         renderer_.set_layout_variant(variant);
         uiState_.layoutVariant = variant;
@@ -938,7 +1003,7 @@ public:
         if (variant == DesktopLayoutVariant::FloatingSnippetCard) {
             layoutName = L"2. Context-Anchored In-Situ Snippet (Alt+2)";
         } else if (variant == DesktopLayoutVariant::SidecarDock) {
-            layoutName = L"3. 70/30 Split-Screen Sidecar Dock (Alt+3)";
+            layoutName = L"3. 60/40 Split-Screen Sidecar Dock (Alt+3)";
         }
         tray_.show_notification(L"Layout Switched", layoutName, false);
     }
@@ -1133,6 +1198,9 @@ public:
 
     void show_and_focus_reader() {
         quickPill_.set_visible(false);
+        if (renderer_.hwnd() != nullptr && IsIconic(renderer_.hwnd())) {
+            ShowWindow(renderer_.hwnd(), SW_RESTORE);
+        }
         renderer_.show(SW_SHOW);
         if (renderer_.hwnd() != nullptr) {
             SetForegroundWindow(renderer_.hwnd());
@@ -1141,6 +1209,10 @@ public:
 
     void shutdown() noexcept {
         shuttingDown_.store(true);
+        try {
+            restore_tiled_companion();
+        } catch (...) {
+        }
         quickPill_.destroy();
         wordDefWindow_.close();
         wordCloudWindow_.close();
@@ -1416,9 +1488,16 @@ private:
         std::make_shared<FastWordLookupClient>();
     WordCloudWindow wordCloudWindow_;
     WordDefinitionWindow wordDefWindow_{wordLookupClient_};
+    struct SavedCompanionState {
+        HWND hwnd = nullptr;
+        WINDOWPLACEMENT placement{};
+        bool hasPlacement = false;
+    };
+
     QuickAccessPillWindow quickPill_;
     DesktopUiState uiState_{};
     HWND lastExternalWindow_ = nullptr;
+    SavedCompanionState savedCompanion_{};
     bool showingWelcomeDoc_ = true;
 };
 
@@ -1490,7 +1569,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
                     OutputDebugStringA("\n");
                 }
             });
-        renderer.set_on_mode_changed([&coordinator](ReaderMode) {
+        renderer.set_on_mode_changed([&coordinator](ReaderMode mode) {
+            if (mode == ReaderMode::Focus) {
+                coordinator.restore_tiled_companion();
+            }
             coordinator.persist_ui_state();
         });
         renderer.set_on_language_changed(
@@ -1500,8 +1582,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         renderer.set_on_compact_toolbar_changed([&coordinator](bool) {
             coordinator.persist_ui_state();
         });
-        renderer.set_on_visibility_changed([&coordinator](bool) {
-            coordinator.sync_quick_pill_visibility();
+        renderer.set_on_visibility_changed([&coordinator](bool visible) {
+            coordinator.handle_visibility_changed(visible);
         });
         renderer.set_on_sidecar_bounds_changed(
             [&coordinator](const RECT& sidecarRect) {

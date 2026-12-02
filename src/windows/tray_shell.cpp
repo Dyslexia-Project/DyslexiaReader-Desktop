@@ -261,7 +261,7 @@ void WindowsTrayShell::show_context_menu() const {
                 L"Quick-Access Edge Pill (When Hidden)");
     AppendMenuW(menu, MF_STRING | (autoTileEnabled ? MF_CHECKED : 0),
                 kCmdToggleAutoTile,
-                L"Auto-Tile Source Window in Sidecar (70/30)");
+                L"Auto-Tile Source Window in Sidecar (60/40)");
     AppendMenuW(menu, MF_STRING, kCmdShowShortcuts,
                 L"Keyboard & Mouse Shortcuts\tF1");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

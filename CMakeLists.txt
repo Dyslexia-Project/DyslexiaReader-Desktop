@@ -87,21 +87,37 @@ endif()
 
 # ==============================================================================
 # 2. Descarcare automata a modelelor OCR (eng.traineddata & ron.traineddata)
+#    Folosim tessdata_best pentru ambele limbi (EN + RO + simboluri precum &)
+#    pentru echilibru optim in modul bilingv ron+eng si acuratete maxima la
+#    diacriticele romanesti (ă, â, î, ș, ț).
 # ==============================================================================
 if(DYSLEXIA_ENABLE_TESSERACT)
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tessdata")
     foreach(_ocr_lang IN ITEMS eng ron)
-        if(NOT EXISTS "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata")
+        set(_ocr_model_path "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata")
+        set(_need_download FALSE)
+        if(NOT EXISTS "${_ocr_model_path}")
+            set(_need_download TRUE)
+        else()
+            file(SIZE "${_ocr_model_path}" _ocr_model_size)
+            if(_ocr_model_size LESS 8000000)
+                message(STATUS "[OCR] Upgrade ${_ocr_lang}.traineddata de la tessdata_fast (${_ocr_model_size} B) la tessdata_best...")
+                set(_need_download TRUE)
+            endif()
+        endif()
+
+        if(_need_download)
+            set(_ocr_model_url "https://github.com/tesseract-ocr/tessdata_best/raw/main/${_ocr_lang}.traineddata")
             message(STATUS "[OCR] Se descarca modelul de limba (${_ocr_lang}.traineddata)...")
             file(DOWNLOAD
-                "https://github.com/tesseract-ocr/tessdata_fast/raw/main/${_ocr_lang}.traineddata"
-                "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata"
+                "${_ocr_model_url}"
+                "${_ocr_model_path}"
                 SHOW_PROGRESS
                 STATUS _traineddata_status
             )
             list(GET _traineddata_status 0 _traineddata_code)
             if(NOT _traineddata_code EQUAL 0)
-                file(REMOVE "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata")
+                file(REMOVE "${_ocr_model_path}")
                 list(GET _traineddata_status 1 _traineddata_error)
                 message(WARNING "[OCR] Descarcarea ${_ocr_lang}.traineddata a esuat (${_traineddata_error}).")
             endif()

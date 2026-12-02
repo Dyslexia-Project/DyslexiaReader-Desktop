@@ -11,7 +11,7 @@ struct DesktopUiState {
     ReaderMode mode = ReaderMode::Floating;
     DesktopLayoutVariant layoutVariant = DesktopLayoutVariant::StandaloneWindow;
     ReaderLanguage language = ReaderLanguage::English;
-    bool compactToolbar = false;
+    bool compactToolbar = true;
     bool quickAccessPill = true;
     bool autoTileSidecar = true;
 };

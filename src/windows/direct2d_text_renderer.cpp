@@ -793,13 +793,19 @@ void Direct2DTextRenderer::apply_window_mode() {
             const int y = workArea.top + (workH - h) / 2;
             SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h,
                          SWP_FRAMECHANGED | SWP_NOACTIVATE);
+            if (onSidecarBoundsChanged_) {
+                onSidecarBoundsChanged_(RECT{0, 0, 0, 0});
+            }
         } else {
+            const int default40W = std::max<int>(360, (workW * 40) / 100);
             const int maxDockW = std::max<int>(360, (workW * 62) / 100);
             const int minDockW = std::min<int>(
                 maxDockW, static_cast<int>(scale_dip(340, dpiX_)));
-            const int w = std::clamp<int>(
-                static_cast<int>(scale_dip(sidecarWidthDip_, dpiX_)),
-                minDockW, maxDockW);
+            const int desiredW =
+                hasCustomSidecarWidth_
+                    ? static_cast<int>(scale_dip(sidecarWidthDip_, dpiX_))
+                    : default40W;
+            const int w = std::clamp<int>(desiredW, minDockW, maxDockW);
             const int h = workH;
             const int x = workArea.right - w;
             const int y = workArea.top;
@@ -1953,19 +1959,22 @@ LRESULT Direct2DTextRenderer::handle_message(UINT message, WPARAM wParam,
         return DefWindowProcW(hwnd_, message, wParam, lParam);
     }
     case WM_SIZE:
-        if (wParam != SIZE_MINIMIZED) {
+        if (wParam == SIZE_MINIMIZED) {
+            if (!isMinimized_) {
+                isMinimized_ = true;
+                if (onVisibilityChanged_) {
+                    onVisibilityChanged_(false);
+                }
+            }
+            return 0;
+        }
+        {
+            const bool wasMinimized = isMinimized_;
+            isMinimized_ = false;
             if (layoutVariant_ == DesktopLayoutVariant::SidecarDock &&
                 !dockCollapsed_ && mode_ != ReaderMode::Focus) {
                 RECT winRc{};
                 if (GetWindowRect(hwnd_, &winRc)) {
-                    const UINT effDpiX =
-                        dpiX_ == 0 ? USER_DEFAULT_SCREEN_DPI : dpiX_;
-                    const float newW =
-                        static_cast<float>(std::max(1L, winRc.right - winRc.left)) *
-                        96.0F / static_cast<float>(effDpiX);
-                    if (newW >= 320.0F) {
-                        sidecarWidthDip_ = newW;
-                    }
                     if (onSidecarBoundsChanged_) {
                         onSidecarBoundsChanged_(winRc);
                     }
@@ -1976,6 +1985,29 @@ LRESULT Direct2DTextRenderer::handle_message(UINT message, WPARAM wParam,
             rebuild_text_layout();
             refresh_aid_visuals();
             invalidate();
+            if (wasMinimized && onVisibilityChanged_) {
+                onVisibilityChanged_(is_visible());
+            }
+        }
+        return 0;
+    case WM_EXITSIZEMOVE:
+        if (layoutVariant_ == DesktopLayoutVariant::SidecarDock &&
+            !dockCollapsed_ && mode_ != ReaderMode::Focus) {
+            RECT winRc{};
+            if (GetWindowRect(hwnd_, &winRc)) {
+                const UINT effDpiX =
+                    dpiX_ == 0 ? USER_DEFAULT_SCREEN_DPI : dpiX_;
+                const float newW =
+                    static_cast<float>(std::max(1L, winRc.right - winRc.left)) *
+                    96.0F / static_cast<float>(effDpiX);
+                if (newW >= 320.0F) {
+                    sidecarWidthDip_ = newW;
+                    hasCustomSidecarWidth_ = true;
+                }
+                if (onSidecarBoundsChanged_) {
+                    onSidecarBoundsChanged_(winRc);
+                }
+            }
         }
         return 0;
     case WM_DPICHANGED: {
@@ -2484,25 +2516,34 @@ void Direct2DTextRenderer::layout_toolbar_controls() {
         return;
     }
 
-    // Progressive Disclosure (Hick's Law): 1-row calm Compact bar in Standalone mode
+    // Progressive Disclosure (Hick's Law): Calm 1-row Studio Header in Standalone mode
     if (compactToolbar_) {
-        move(captureButton_, 16, 10, 96, 28);
-        move(clipboardButton_, 116, 10, 80, 28);
-        move(speechPlayButton_, 202, 10, 58, 28);
-        move(speechStopButton_, 264, 10, 46, 28);
-        move(decreaseFontButton_, 318, 10, 28, 28);
-        move(fontSizeLabel_, 348, 12, 48, 24);
-        move(increaseFontButton_, 398, 10, 28, 28);
-        move(catAidsButton_, 434, 10, 68, 28);
-        move(languageButton_, 506, 10, 56, 28);
-        move(readingStatsLabel_, 570, 12,
-             std::max(80.0F, actualWidthDip - 836.0F), 24);
-        const float rightHelpX = std::max(660.0F, actualWidthDip - 42.0F);
-        const float rightCompactX = rightHelpX - 78.0F;
-        const float rightLayoutX = rightCompactX - 88.0F;
-        move(layoutButton_, rightLayoutX, 10, 84, 28);
-        move(compactToggleButton_, rightCompactX, 10, 74, 28);
-        move(helpButton_, rightHelpX, 10, 28, 28);
+        const float y = 13.0F;
+        const float h = 28.0F;
+        move(captureButton_, 14, y, 78, h);
+        move(clipboardButton_, 96, y, 62, h);
+        move(speechPlayButton_, 168, y, 60, h);
+        move(speechStopButton_, 232, y, 48, h);
+
+        move(catTextButton_, 292, y, 68, h);
+        move(catAidsButton_, 364, y, 66, h);
+        move(catAudioButton_, 434, y, 70, h);
+        move(catToolsButton_, 508, y, 68, h);
+
+        const float rightHelpX = std::max(848.0F, actualWidthDip - 42.0F);
+        const float rightCompactX = rightHelpX - 74.0F;
+        const float rightLayoutX = rightCompactX - 86.0F;
+        const float rightLangX = rightLayoutX - 66.0F;
+
+        const float statsLeft = 588.0F;
+        const float statsW = rightLangX - statsLeft - 10.0F;
+        if (statsW >= 80.0F) {
+            move(readingStatsLabel_, statsLeft, y + 3.0F, statsW, 22.0F);
+        }
+        move(languageButton_, rightLangX, y, 60, h);
+        move(layoutButton_, rightLayoutX, y, 80, h);
+        move(compactToggleButton_, rightCompactX, y, 68, h);
+        move(helpButton_, rightHelpX, y, 28, h);
 
         if (deferPos != nullptr) {
             EndDeferWindowPos(deferPos);
@@ -2720,8 +2761,8 @@ void Direct2DTextRenderer::sync_toolbar_controls() {
     if (compactToggleButton_ != nullptr) {
         const bool isRo = (language_ == ReaderLanguage::Romanian);
         SetWindowTextW(compactToggleButton_,
-                       compactToolbar_ ? (isRo ? L"Complet +" : L"Full +")
-                                       : (isRo ? L"Simplu" : L"Simple"));
+                       compactToolbar_ ? (isRo ? L"Panou +" : L"Sliders")
+                                       : (isRo ? L"Calm" : L"Calm"));
         EnableWindow(compactToggleButton_, TRUE);
     }
     if (helpButton_ != nullptr) {
@@ -2938,7 +2979,7 @@ void Direct2DTextRenderer::show_layout_menu() {
         MF_STRING | (layoutVariant_ == DesktopLayoutVariant::SidecarDock
                          ? MF_CHECKED
                          : 0),
-        kMenuVariant3, L"3. Sidecar Reading Dock (70/30 Split)\tAlt+3");
+        kMenuVariant3, L"3. Sidecar Reading Dock (60/40 Split)\tAlt+3");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(
         menu,
@@ -3661,7 +3702,9 @@ void Direct2DTextRenderer::start_speech_request(
         SpeechRequest request;
         request.text = document_.text;
         request.selection = selection;
-        request.voiceId = speechVoices_[voiceIndex].id;
+        request.voiceId = language_ == ReaderLanguage::BilingualEnRo
+                              ? std::string("auto:en+ro")
+                              : speechVoices_[voiceIndex].id;
         request.rate = speechRate_;
         speechState_ = PlaybackState::Loading;
         highlights_ = {};
@@ -3772,7 +3815,9 @@ void Direct2DTextRenderer::speak_text_utf8(const std::string& utf8Text) {
         speechTracksDocument_ = false;
         SpeechRequest request;
         request.text = std::move(u16);
-        request.voiceId = speechVoices_[voiceIndex].id;
+        request.voiceId = language_ == ReaderLanguage::BilingualEnRo
+                              ? std::string("auto:en+ro")
+                              : speechVoices_[voiceIndex].id;
         request.rate = speechRate_;
         speechState_ = PlaybackState::Loading;
         highlights_ = {};

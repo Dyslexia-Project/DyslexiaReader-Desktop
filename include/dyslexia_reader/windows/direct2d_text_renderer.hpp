@@ -243,7 +243,7 @@ private:
     static constexpr int kLanguageControlId = 1029;
     static constexpr int kCompactToggleControlId = 1030;
     static constexpr int kHelpControlId = 1031;
-    static constexpr float kCompactToolbarHeightDip = 48;
+    static constexpr float kCompactToolbarHeightDip = 54;
     static constexpr UINT kSpeechEventMessage = WM_APP + 0x31;
 
     struct SpeechDispatchState {
@@ -365,9 +365,11 @@ private:
     std::function<void()> onDefineWordRequested_;
     std::function<void()> onWordCloudRequested_;
     std::function<void(DesktopLayoutVariant)> onSwitchLayoutRequested_;
-    bool compactToolbar_ = false;
+    bool compactToolbar_ = true;
     ReaderLanguage language_ = ReaderLanguage::English;
     float sidecarWidthDip_ = 420.0F;
+    bool hasCustomSidecarWidth_ = false;
+    bool isMinimized_ = false;
     bool hasSnippetAnchor_ = false;
     RECT snippetAnchorRect_{};
     std::function<void(ReaderLanguage)> onLanguageChanged_;
