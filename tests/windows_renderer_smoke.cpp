@@ -270,6 +270,28 @@ int main() {
     CHECK(pumpMessages() < 1000);
     CHECK(pumpMessages() == 0);
 
+    // Exercise Romanian locale, Compact Toolbar (Hick's Law), Snippet Anchor, and Ctrl+Wheel zoom.
+    renderer.set_language(ReaderLanguage::Romanian);
+    CHECK(renderer.language() == ReaderLanguage::Romanian);
+    renderer.set_compact_toolbar(true);
+    CHECK(renderer.is_compact_toolbar());
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    CHECK(pumpMessages() < 1000);
+    renderer.set_compact_toolbar(false);
+    CHECK(!renderer.is_compact_toolbar());
+
+    const float beforeZoomPt = renderer.profile().fontSizePt;
+    SendMessageW(canvas, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, WHEEL_DELTA), 0);
+    CHECK(renderer.profile().fontSizePt > beforeZoomPt);
+
+    renderer.set_snippet_anchor_rect({120, 140, 420, 90});
+    renderer.set_layout_variant(DesktopLayoutVariant::FloatingSnippetCard);
+    CHECK(pumpMessages() < 1000);
+    renderer.set_layout_variant(DesktopLayoutVariant::StandaloneWindow);
+    renderer.set_language(ReaderLanguage::English);
+    CHECK(pumpMessages() < 1000);
+
     // Verify hide-on-close sends SW_HIDE rather than quitting/destroying.
     SendMessageW(hwnd, WM_CLOSE, 0, 0);
     CHECK(IsWindow(hwnd) != FALSE);

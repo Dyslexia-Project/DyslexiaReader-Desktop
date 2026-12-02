@@ -54,6 +54,16 @@ public:
     [[nodiscard]] SidecarCategory sidecar_category() const noexcept {
         return sidecarCategory_;
     }
+    void set_language(ReaderLanguage language);
+    [[nodiscard]] ReaderLanguage language() const noexcept {
+        return language_;
+    }
+    void set_compact_toolbar(bool compact);
+    [[nodiscard]] bool is_compact_toolbar() const noexcept {
+        return compactToolbar_;
+    }
+    void set_snippet_anchor_rect(const ScreenRect& screenBounds);
+    void show_shortcut_help_overlay();
     void set_hide_on_close(bool hideOnClose) noexcept {
         hideOnClose_ = hideOnClose;
     }
@@ -104,6 +114,18 @@ public:
         if (layoutButton_ != nullptr) {
             EnableWindow(layoutButton_, onSwitchLayoutRequested_ ? TRUE : FALSE);
         }
+    }
+    void set_on_language_changed(std::function<void(ReaderLanguage)> cb) {
+        onLanguageChanged_ = std::move(cb);
+    }
+    void set_on_compact_toolbar_changed(std::function<void(bool)> cb) {
+        onCompactToolbarChanged_ = std::move(cb);
+    }
+    void set_on_visibility_changed(std::function<void(bool)> cb) {
+        onVisibilityChanged_ = std::move(cb);
+    }
+    void set_on_sidecar_bounds_changed(std::function<void(const RECT&)> cb) {
+        onSidecarBoundsChanged_ = std::move(cb);
     }
 
     void set_document(const ReadingDocument& document) override;
@@ -169,10 +191,12 @@ private:
     void sync_platform_button_state() const;
     void show_platform_menu();
     void show_layout_menu();
+    void show_language_menu(HWND anchorButton);
     void show_audio_category_menu(HWND anchorButton);
     void show_text_category_menu(HWND anchorButton);
     void show_aids_category_menu(HWND anchorButton);
     void show_tools_category_menu(HWND anchorButton);
+    void select_preferred_voice_for_language(ReaderLanguage language);
     [[nodiscard]] float current_toolbar_height_dip() const noexcept;
     [[nodiscard]] std::wstring build_reading_stats_text() const;
     void draw_toolbar_button(const DRAWITEMSTRUCT* dis) const;
@@ -216,6 +240,10 @@ private:
     static constexpr int kCatToolsControlId = 1026;
     static constexpr int kCloseVariantControlId = 1027;
     static constexpr int kDockCollapseControlId = 1028;
+    static constexpr int kLanguageControlId = 1029;
+    static constexpr int kCompactToggleControlId = 1030;
+    static constexpr int kHelpControlId = 1031;
+    static constexpr float kCompactToolbarHeightDip = 48;
     static constexpr UINT kSpeechEventMessage = WM_APP + 0x31;
 
     struct SpeechDispatchState {
@@ -302,6 +330,9 @@ private:
     HWND catToolsButton_ = nullptr;
     HWND closeVariantButton_ = nullptr;
     HWND dockCollapseButton_ = nullptr;
+    HWND languageButton_ = nullptr;
+    HWND compactToggleButton_ = nullptr;
+    HWND helpButton_ = nullptr;
     HWND lineWidthTrackbar_ = nullptr;
     HWND lineWidthLabel_ = nullptr;
     HWND shortcutHintLabel_ = nullptr;
@@ -334,6 +365,15 @@ private:
     std::function<void()> onDefineWordRequested_;
     std::function<void()> onWordCloudRequested_;
     std::function<void(DesktopLayoutVariant)> onSwitchLayoutRequested_;
+    bool compactToolbar_ = false;
+    ReaderLanguage language_ = ReaderLanguage::English;
+    float sidecarWidthDip_ = 420.0F;
+    bool hasSnippetAnchor_ = false;
+    RECT snippetAnchorRect_{};
+    std::function<void(ReaderLanguage)> onLanguageChanged_;
+    std::function<void(bool)> onCompactToolbarChanged_;
+    std::function<void(bool)> onVisibilityChanged_;
+    std::function<void(const RECT&)> onSidecarBoundsChanged_;
 
     std::pair<float, float> text_column_metrics() const;
     float content_height_dip() const;

@@ -77,6 +77,24 @@ int main() {
     CHECK(!loaded.aids.bimodalHighlighting);
     CHECK(store.load_reader_mode() == ReaderMode::Focus);
 
+    // DesktopUiState round-trip (Romanian language, Sidecar layout, HCI flags).
+    DesktopUiState uiSaved;
+    uiSaved.mode = ReaderMode::Floating;
+    uiSaved.layoutVariant = DesktopLayoutVariant::SidecarDock;
+    uiSaved.language = ReaderLanguage::Romanian;
+    uiSaved.compactToolbar = true;
+    uiSaved.quickAccessPill = false;
+    uiSaved.autoTileSidecar = true;
+    store.save_ui_state(uiSaved);
+
+    const DesktopUiState uiLoaded = store.load_ui_state();
+    CHECK(uiLoaded.mode == ReaderMode::Floating);
+    CHECK(uiLoaded.layoutVariant == DesktopLayoutVariant::SidecarDock);
+    CHECK(uiLoaded.language == ReaderLanguage::Romanian);
+    CHECK(uiLoaded.compactToolbar);
+    CHECK(!uiLoaded.quickAccessPill);
+    CHECK(uiLoaded.autoTileSidecar);
+
     // Invalid profile throws ReaderError::InvalidProfile.
     ReadingProfile bad = saved;
     bad.fontSizePt = 99.0F;

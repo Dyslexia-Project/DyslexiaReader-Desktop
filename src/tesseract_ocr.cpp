@@ -52,7 +52,8 @@ std::vector<std::string> tessdata_candidates() {
             return;
         }
         std::error_code ec;
-        if (!fs::exists(candidate / "eng.traineddata", ec)) {
+        if (!fs::exists(candidate / "eng.traineddata", ec) &&
+            !fs::exists(candidate / "ron.traineddata", ec)) {
             return;
         }
         const std::string normalized = fs::weakly_canonical(candidate, ec).string();
@@ -81,14 +82,54 @@ std::string to_tesseract_language(std::string_view languageTag) {
         languageTag == "en_GB" || languageTag == "eng") {
         return "eng";
     }
+    if (languageTag == "ro" || languageTag == "ro-RO" ||
+        languageTag == "ro_RO" || languageTag == "ron") {
+        return "ron";
+    }
+    if (languageTag == "en+ro" || languageTag == "ro+en" ||
+        languageTag == "eng+ron" || languageTag == "ron+eng" ||
+        languageTag == "bilingual" || languageTag == "bilingual-en-ro") {
+        return "eng+ron";
+    }
     return std::string(languageTag);
 }
 
 std::string normalize_bcp47_tag(std::string_view languageTag) {
-    if (languageTag.empty() || languageTag == "eng") {
+    if (languageTag.empty() || languageTag == "eng" || languageTag == "en") {
         return "en-US";
     }
+    if (languageTag == "ron" || languageTag == "ro" ||
+        languageTag == "ro_RO") {
+        return "ro-RO";
+    }
+    if (languageTag == "eng+ron" || languageTag == "ron+eng" ||
+        languageTag == "en+ro" || languageTag == "ro+en" ||
+        languageTag == "bilingual") {
+        return "ro-RO";
+    }
     return std::string(languageTag);
+}
+
+std::u16string normalize_romanian_diacritics(std::u16string text) {
+    for (char16_t& ch : text) {
+        switch (ch) {
+        case u'\u015F':  // legacy ş -> ș
+            ch = u'\u0219';
+            break;
+        case u'\u015E':  // legacy Ş -> Ș
+            ch = u'\u0218';
+            break;
+        case u'\u0163':  // legacy ţ -> ț
+            ch = u'\u021B';
+            break;
+        case u'\u0162':  // legacy Ţ -> Ț
+            ch = u'\u021A';
+            break;
+        default:
+            break;
+        }
+    }
+    return text;
 }
 
 bool init_tesseract(tesseract::TessBaseAPI& tess, const std::string& tesseractLang) {
@@ -98,7 +139,23 @@ bool init_tesseract(tesseract::TessBaseAPI& tess, const std::string& tesseractLa
         }
         tess.End();
     }
-    return tess.Init(nullptr, tesseractLang.c_str()) == 0;
+    if (tess.Init(nullptr, tesseractLang.c_str()) == 0) {
+        return true;
+    }
+    tess.End();
+    if (tesseractLang == "eng+ron") {
+        for (const auto& candidate : tessdata_candidates()) {
+            if (tess.Init(candidate.c_str(), "ron") == 0) {
+                return true;
+            }
+            tess.End();
+            if (tess.Init(candidate.c_str(), "eng") == 0) {
+                return true;
+            }
+            tess.End();
+        }
+    }
+    return false;
 }
 
 using PixPtr = std::unique_ptr<Pix, void (*)(Pix*)>;
@@ -242,9 +299,10 @@ dyslexia_reader::OcrResult extract_ocr_result(tesseract::TessBaseAPI& tess,
             std::unique_ptr<char[]> utf8Word(
                 it->GetUTF8Text(tesseract::RIL_WORD));
             std::u16string trimmed = utf8Word
-                                         ? trim_word_text(
-                                               dyslexia_reader::utf8_to_utf16(
-                                                   utf8Word.get()))
+                                         ? normalize_romanian_diacritics(
+                                               trim_word_text(
+                                                   dyslexia_reader::utf8_to_utf16(
+                                                       utf8Word.get())))
                                          : std::u16string{};
             if (!trimmed.empty()) {
                 int wx1 = 0;

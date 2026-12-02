@@ -104,6 +104,14 @@ void test_utf8_clipboard_rebuilder() {
     CHECK(slice(doc.text, doc.sentences[0]) == u"Hello rewrapped world.");
     CHECK(slice(doc.text, doc.sentences[1]) == u"Next block!");
     CHECK(slice(doc.text, doc.sentences[2]) == u"Done?");
+
+    // Romanian diacritics (ă, â, î, ș, ț) + hyphenated wrap preservation
+    const ReadingDocument roDoc = build_reading_document_from_utf8(
+        "Citirea \xC3\xAE" "n\xC8\x9B" "ele-\r\ng\xC4\x83" "toare ajut\xC4\x83 "
+        "\xC8\x99" "colarii rom\xC3\xA2" "ni.");
+    CHECK(roDoc.text ==
+          u"Citirea \u00EEn\u021Beleg\u0103toare ajut\u0103 \u0219colarii rom\u00E2ni.");
+    CHECK(roDoc.words.size() == 5);
 }
 
 #ifdef DYSLEXIA_HAS_TESSERACT
@@ -119,9 +127,19 @@ void test_tesseract_engine_on_sample_image() {
     }
 
     TesseractOcrEngine engine("en-US");
+    CHECK(engine.language_tag() == "en-US");
     const OcrResult ocr = engine.recognize_file(sample.string());
     CHECK(!ocr.lines.empty());
     CHECK(ocr.languageTag == "en-US");
+
+    // Verify thread-safe runtime switching to Romanian (ro-RO) if ron.traineddata is present
+    engine.set_language_tag("ro-RO");
+    CHECK(engine.language_tag() == "ro-RO");
+    const fs::path ronModel = fs::path(kBuildTessdataDir) / "ron.traineddata";
+    if (fs::exists(ronModel)) {
+        const OcrResult roOcr = engine.recognize_file(sample.string());
+        CHECK(roOcr.languageTag == "ro-RO");
+    }
 
     ParagraphRebuilder rebuilder;
     const ReadingDocument doc = rebuilder.rebuild(ocr);

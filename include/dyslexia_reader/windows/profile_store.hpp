@@ -7,6 +7,15 @@
 
 namespace dyslexia_reader::windows {
 
+struct DesktopUiState {
+    ReaderMode mode = ReaderMode::Floating;
+    DesktopLayoutVariant layoutVariant = DesktopLayoutVariant::StandaloneWindow;
+    ReaderLanguage language = ReaderLanguage::English;
+    bool compactToolbar = false;
+    bool quickAccessPill = true;
+    bool autoTileSidecar = true;
+};
+
 class JsonReadingProfileStore final : public IReadingProfileStore {
 public:
     JsonReadingProfileStore();
@@ -17,6 +26,9 @@ public:
 
     ReaderMode load_reader_mode() const;
     void save_reader_mode(ReaderMode mode) const;
+
+    DesktopUiState load_ui_state() const;
+    void save_ui_state(const DesktopUiState& state) const;
 
     const std::filesystem::path& profile_path() const noexcept {
         return profilePath_;

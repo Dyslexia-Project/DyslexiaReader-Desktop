@@ -30,6 +30,13 @@ struct TrayCallbacks {
     std::function<ReaderMode()> currentMode;
     std::function<void(DesktopLayoutVariant)> onSwitchLayoutRequested;
     std::function<DesktopLayoutVariant()> currentLayoutVariant;
+    std::function<void(ReaderLanguage)> onSwitchLanguageRequested;
+    std::function<ReaderLanguage()> currentLanguage;
+    std::function<void()> onToggleQuickPillRequested;
+    std::function<bool()> isQuickPillEnabled;
+    std::function<void()> onToggleAutoTileRequested;
+    std::function<bool()> isAutoTileEnabled;
+    std::function<void()> onShowShortcutsRequested;
 };
 
 class WindowsTrayShell final {

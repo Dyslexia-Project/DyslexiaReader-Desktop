@@ -50,6 +50,12 @@ enum class DesktopLayoutVariant {
     SidecarDock = 3
 };
 
+enum class ReaderLanguage {
+    English = 0,
+    Romanian = 1,
+    BilingualEnRo = 2
+};
+
 enum class PlaybackState {
     Idle,
     Loading,

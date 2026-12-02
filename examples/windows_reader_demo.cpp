@@ -62,26 +62,422 @@ std::wstring wide_from_utf8_lossy(const std::string& utf8) {
     return wide;
 }
 
-ReadingDocument build_welcome_document() {
+const char* ocr_tag_for_language(ReaderLanguage language) {
+    switch (language) {
+    case ReaderLanguage::Romanian:
+        return "ro-RO";
+    case ReaderLanguage::BilingualEnRo:
+        return "en+ro";
+    case ReaderLanguage::English:
+    default:
+        return "en-US";
+    }
+}
+
+ReadingDocument build_welcome_document(
+    ReaderLanguage language = ReaderLanguage::English) {
+    if (language == ReaderLanguage::Romanian) {
+        return build_reading_document_from_utf16(
+            u"Bun venit \u00EEn Dyslexia Reader Desktop (Rom\u00E2n\u0103 & Englez\u0103).\n\n"
+            u"Ac\u021Biuni Rapide & Accesibilitate Ferestre (HCI):\n"
+            u"Ap\u0103sa\u021Bi Capture Screen sau scurt\u0103tura global\u0103 Ctrl+Shift+R oriunde \u00Een "
+            u"Windows pentru a decupa text de pe ecran cu OCR offline \u00Een limba rom\u00E2n\u0103 "
+            u"(cu suport complet pentru diacritice: \u0103, \u00E2, \u00EE, \u0219, \u021B) sau englez\u0103.\n\n"
+            u"Ap\u0103sa\u021Bi Paste Text (Ctrl+Shift+V) pentru a \u00Eenc\u0103rca instantaneu text din "
+            u"Clipboard. C\u00E2nd fereastra principal\u0103 este ascuns\u0103 (Ctrl+Shift+D), pastila "
+            u"lateral\u0103 Quick-Access r\u0103m\u00E2ne lipit\u0103 pe marginea ecranului (Legea lui Fitts) "
+            u"pentru acces dintr-un singur click.\n\n"
+            u"Cele 3 Paradigme Ergonomice de Fereastr\u0103 (Alt+1 / Alt+2 / Alt+3):\n"
+            u"Comuta\u021Bi instantaneu \u00Eentre Fereastra Studio (Alt+1), Cardul Flotant In-Situ "
+            u"ancorat l\u00E2ng\u0103 zona scanat\u0103 (Alt+2) \u0219i Sidecar Dock 70/30 Split-Screen "
+            u"(Alt+3), care aliniaz\u0103 automat documentul PDF sau browserul \u00Een st\u00E2nga f\u0103r\u0103 "
+            u"suprapunere.\n\n"
+            u"Control Direct, Zoom & Dic\u021Bionar pe Tab-uri:\n"
+            u"Folosi\u021Bi Ctrl + Roti\u021Ba Mouse-ului (sau Ctrl + +/-) pentru m\u0103rire live, "
+            u"butonul Simplu (Ctrl+Shift+T) pentru a reduce aglomerarea vizual\u0103, F1 pentru "
+            u"lista scurt\u0103turilor \u0219i Click-Dreapta (sau tasta D) pe orice cuv\u00E2nt pentru "
+            u"dic\u021Bionarul pe tab-uri ancorat lateral.");
+    }
     return build_reading_document_from_utf16(
-        u"Welcome to Dyslexia Reader Desktop.\n\n"
-        u"Quick Actions:\n"
-        u"Click Capture Screen in the toolbar or press Ctrl+Shift+R anywhere on "
-        u"Windows to select text from your screen with offline Tesseract OCR.\n\n"
-        u"Click Paste Text or press Ctrl+Shift+V (or use Tray -> Read Clipboard) "
-        u"to load plain text copied to your clipboard.\n\n"
-        u"Press Ctrl+Shift+D to show or hide this reader window. Closing the "
-        u"window keeps it running in the system tray; use Tray -> Exit to quit.\n\n"
-        u"Reading Comfort & Tools:\n"
-        u"Adjust font family (Lexend, Atkinson Hyperlegible, OpenDyslexic), font "
-        u"size, theme (Warm cream, Sepia, Dark high contrast), letter spacing, "
-        u"line height, line width, Bionic text, Reading ruler (Alt+Up / Alt+Down), "
-        u"and Focus Mode (Esc exits fullscreen). Changes save automatically.\n\n"
-        u"Use Voice, Play, Speak Word, Stop, and Speed to listen offline with "
-        u"synchronized word and sentence highlighting. Click any word to place "
-        u"the cursor, move between words with the Arrow keys, double-click or "
-        u"press Enter to pronounce just that word, or click Play to read from "
-        u"the cursor (Esc clears the cursor).");
+        u"Welcome to Dyslexia Reader Desktop (English & Rom\u00E2n\u0103).\n\n"
+        u"Quick Actions & Window Accessibility (HCI):\n"
+        u"Click Capture Screen or press Ctrl+Shift+R anywhere on Windows to "
+        u"select text from your screen with offline English & Romanian OCR. "
+        u"Switch languages anytime via the EN / RO toolbar button or Tray menu.\n\n"
+        u"Click Paste Text or press Ctrl+Shift+V to load clipboard text. When "
+        u"you close or hide this window (Ctrl+Shift+D), the screen-edge "
+        u"Quick-Access Pill stays one click away (Fitts's Law) without hunting "
+        u"in the system tray.\n\n"
+        u"3 Ergonomic Window Paradigms (Alt+1 / Alt+2 / Alt+3):\n"
+        u"Switch instantly between Standalone Studio (Alt+1), Context-Anchored "
+        u"In-Situ Snippet (Alt+2), and 70/30 Split-Screen Sidecar Dock (Alt+3), "
+        u"which automatically tiles your active PDF or browser beside the dock "
+        u"with zero window overlap.\n\n"
+        u"Direct Zoom, Progressive Toolbar & Tabbed Dictionary:\n"
+        u"Hold Ctrl + MouseWheel (or Ctrl + +/-) to scale font size live, press "
+        u"Simple (Ctrl+Shift+T) for a calm 1-row toolbar, press F1 for the "
+        u"shortcut cheat-sheet, and Right-Click or press D on any word to open "
+        u"the non-occluding Tabbed Dictionary.");
+}
+
+class QuickAccessPillWindow final {
+public:
+    struct Callbacks {
+        std::function<void()> onCapture;
+        std::function<void()> onPaste;
+        std::function<void()> onOpenReader;
+        std::function<void()> onOpenSidecar;
+        std::function<void()> onDismissPill;
+    };
+
+    QuickAccessPillWindow() = default;
+    ~QuickAccessPillWindow() { destroy(); }
+
+    QuickAccessPillWindow(const QuickAccessPillWindow&) = delete;
+    QuickAccessPillWindow& operator=(const QuickAccessPillWindow&) = delete;
+
+    bool create(HINSTANCE instance, Callbacks callbacks) {
+        if (hwnd_ != nullptr) {
+            return true;
+        }
+        instance_ = instance != nullptr ? instance : GetModuleHandleW(nullptr);
+        callbacks_ = std::move(callbacks);
+
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = &QuickAccessPillWindow::wnd_proc;
+        wc.hInstance = instance_;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kPillClassName;
+        if (RegisterClassExW(&wc) == 0 &&
+            GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            return false;
+        }
+
+        RECT work{0, 0, 1280, 800};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        const UINT dpi = GetDpiForSystem() == 0 ? 96U : GetDpiForSystem();
+        const int w = MulDiv(62, static_cast<int>(dpi), 96);
+        const int h = MulDiv(194, static_cast<int>(dpi), 96);
+        const int x = work.right - w;
+        const int y = work.top + std::max<int>(40, (work.bottom - work.top - h) / 3);
+
+        hwnd_ = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            kPillClassName, L"Dyslexia Quick Pill",
+            WS_POPUP | WS_CLIPCHILDREN, x, y, w, h,
+            nullptr, nullptr, instance_, this);
+        if (hwnd_ == nullptr) {
+            return false;
+        }
+        try_round_corners(hwnd_);
+        create_buttons(dpi);
+        update_theme(theme_, language_);
+        return true;
+    }
+
+    void destroy() noexcept {
+        if (hwnd_ != nullptr && IsWindow(hwnd_)) {
+            DestroyWindow(hwnd_);
+        }
+        hwnd_ = nullptr;
+        if (font_ != nullptr) {
+            DeleteObject(font_);
+            font_ = nullptr;
+        }
+        if (bgBrush_ != nullptr) {
+            DeleteObject(bgBrush_);
+            bgBrush_ = nullptr;
+        }
+    }
+
+    void set_visible(bool visible) {
+        if (hwnd_ == nullptr || !IsWindow(hwnd_)) {
+            return;
+        }
+        if (visible) {
+            snap_to_monitor_edge();
+            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+            InvalidateRect(hwnd_, nullptr, TRUE);
+        } else {
+            ShowWindow(hwnd_, SW_HIDE);
+        }
+    }
+
+    void update_theme(ThemeId theme, ReaderLanguage lang) {
+        theme_ = theme;
+        language_ = lang;
+        if (bgBrush_ != nullptr) {
+            DeleteObject(bgBrush_);
+            bgBrush_ = nullptr;
+        }
+        bgBrush_ = CreateSolidBrush(surface_color());
+        const bool isRo = (language_ == ReaderLanguage::Romanian);
+        if (btnSnip_ != nullptr) SetWindowTextW(btnSnip_, L"Snip");
+        if (btnPaste_ != nullptr) SetWindowTextW(btnPaste_, isRo ? L"Lipire" : L"Paste");
+        if (btnOpen_ != nullptr) SetWindowTextW(btnOpen_, isRo ? L"Cititor" : L"Reader");
+        if (btnDock_ != nullptr) SetWindowTextW(btnDock_, L"Dock");
+        if (hwnd_ != nullptr && IsWindow(hwnd_)) {
+            InvalidateRect(hwnd_, nullptr, TRUE);
+        }
+    }
+
+private:
+    static constexpr wchar_t kPillClassName[] = L"DyslexiaReader.QuickEdgePill";
+    static constexpr int kBtnSnip = 5101;
+    static constexpr int kBtnPaste = 5102;
+    static constexpr int kBtnOpen = 5103;
+    static constexpr int kBtnDock = 5104;
+    static constexpr int kBtnHide = 5105;
+
+    COLORREF surface_color() const noexcept {
+        switch (theme_) {
+        case ThemeId::Sepia:
+            return RGB(235, 224, 200);
+        case ThemeId::DarkHighContrast:
+            return RGB(24, 28, 36);
+        case ThemeId::WarmCream:
+        default:
+            return RGB(246, 240, 226);
+        }
+    }
+
+    COLORREF accent_color() const noexcept {
+        return theme_ == ThemeId::DarkHighContrast ? RGB(96, 165, 250)
+                                                   : RGB(37, 99, 235);
+    }
+
+    COLORREF text_color() const noexcept {
+        return theme_ == ThemeId::DarkHighContrast ? RGB(248, 250, 252)
+                                                   : RGB(20, 20, 20);
+    }
+
+    static void try_round_corners(HWND hwnd) {
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm == nullptr) return;
+        using Fn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        auto fn = reinterpret_cast<Fn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+        if (fn != nullptr) {
+            constexpr DWORD kCornerPref = 33;
+            const DWORD roundPref = 2U;
+            fn(hwnd, kCornerPref, &roundPref, sizeof(roundPref));
+        }
+    }
+
+    void create_buttons(UINT dpi) {
+        font_ = CreateFontW(-MulDiv(11, static_cast<int>(dpi), 96), 0, 0, 0,
+                            FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                            L"Segoe UI");
+        const auto mk = [this](const wchar_t* txt, int id, int xDip, int yDip,
+                               int wDip, int hDip, UINT d) {
+            HWND b = CreateWindowExW(
+                0, L"BUTTON", txt, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                MulDiv(xDip, static_cast<int>(d), 96),
+                MulDiv(yDip, static_cast<int>(d), 96),
+                MulDiv(wDip, static_cast<int>(d), 96),
+                MulDiv(hDip, static_cast<int>(d), 96),
+                hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                instance_, nullptr);
+            if (b != nullptr && font_ != nullptr) {
+                SendMessageW(b, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+            }
+            return b;
+        };
+        btnHide_ = mk(L"\x00D7", kBtnHide, 38, 4, 18, 18, dpi);
+        btnSnip_ = mk(L"Snip", kBtnSnip, 6, 26, 50, 36, dpi);
+        btnPaste_ = mk(L"Paste", kBtnPaste, 6, 66, 50, 36, dpi);
+        btnOpen_ = mk(L"Reader", kBtnOpen, 6, 106, 50, 36, dpi);
+        btnDock_ = mk(L"Dock", kBtnDock, 6, 146, 50, 36, dpi);
+    }
+
+    void snap_to_monitor_edge() {
+        if (hwnd_ == nullptr) return;
+        RECT rc{};
+        if (!GetWindowRect(hwnd_, &rc)) return;
+        HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon == nullptr || !GetMonitorInfoW(mon, &mi)) return;
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        const int midX = (rc.left + rc.right) / 2;
+        const int monMidX = (mi.rcWork.left + mi.rcWork.right) / 2;
+        const int snappedX = (midX < monMidX) ? mi.rcWork.left : (mi.rcWork.right - w);
+        const int clampedY = std::clamp<long>(
+            rc.top, mi.rcWork.top + 12,
+            std::max<long>(mi.rcWork.top + 12, mi.rcWork.bottom - h - 12));
+        SetWindowPos(hwnd_, HWND_TOPMOST, snappedX, clampedY, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    void draw_pill_button(const DRAWITEMSTRUCT* dis) const {
+        if (dis == nullptr || dis->hDC == nullptr) return;
+        HDC hdc = dis->hDC;
+        RECT rc = dis->rcItem;
+        HBRUSH bg = CreateSolidBrush(surface_color());
+        if (bg != nullptr) {
+            FillRect(hdc, &rc, bg);
+            DeleteObject(bg);
+        }
+        const bool isPrimary = (dis->CtlID == kBtnSnip);
+        const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+        const COLORREF fill = isPrimary
+                                  ? accent_color()
+                                  : (theme_ == ThemeId::DarkHighContrast
+                                         ? RGB(38, 44, 58)
+                                         : RGB(255, 255, 255));
+        const COLORREF fg = isPrimary ? RGB(255, 255, 255) : text_color();
+        const COLORREF border = isPrimary ? accent_color() : RGB(160, 155, 145);
+        HBRUSH bFill = CreateSolidBrush(fill);
+        HPEN pen = CreatePen(PS_SOLID, 1, border);
+        HGDIOBJ oldB = bFill != nullptr ? SelectObject(hdc, bFill) : nullptr;
+        HGDIOBJ oldP = pen != nullptr ? SelectObject(hdc, pen) : nullptr;
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+        if (oldP != nullptr) SelectObject(hdc, oldP);
+        if (oldB != nullptr) SelectObject(hdc, oldB);
+        if (pen != nullptr) DeleteObject(pen);
+        if (bFill != nullptr) DeleteObject(bFill);
+
+        wchar_t text[32]{};
+        GetWindowTextW(dis->hwndItem, text, 32);
+        HGDIOBJ oldF = font_ != nullptr ? SelectObject(hdc, font_) : nullptr;
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, fg);
+        if (pressed) OffsetRect(&rc, 0, 1);
+        DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (oldF != nullptr) SelectObject(hdc, oldF);
+    }
+
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam,
+                                     LPARAM lParam) {
+        auto* self = reinterpret_cast<QuickAccessPillWindow*>(
+            GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            self = static_cast<QuickAccessPillWindow*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            if (self != nullptr) self->hwnd_ = hwnd;
+        }
+        if (self != nullptr) {
+            return self->handle_msg(msg, wParam, lParam);
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    LRESULT handle_msg(UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = BeginPaint(hwnd_, &ps);
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            HBRUSH bg = CreateSolidBrush(surface_color());
+            HPEN pen = CreatePen(PS_SOLID, 2, accent_color());
+            HGDIOBJ oldB = bg != nullptr ? SelectObject(hdc, bg) : nullptr;
+            HGDIOBJ oldP = pen != nullptr ? SelectObject(hdc, pen) : nullptr;
+            RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 14, 14);
+            if (oldP != nullptr) SelectObject(hdc, oldP);
+            if (oldB != nullptr) SelectObject(hdc, oldB);
+            if (pen != nullptr) DeleteObject(pen);
+            if (bg != nullptr) DeleteObject(bg);
+            EndPaint(hwnd_, &ps);
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+            if (dis != nullptr && dis->CtlType == ODT_BUTTON) {
+                draw_pill_button(dis);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_NCHITTEST: {
+            POINT pt{static_cast<int>(static_cast<SHORT>(LOWORD(lParam))),
+                     static_cast<int>(static_cast<SHORT>(HIWORD(lParam)))};
+            ScreenToClient(hwnd_, &pt);
+            if (pt.y < 24 && pt.x < 36) {
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+        case WM_EXITSIZEMOVE:
+            snap_to_monitor_edge();
+            return 0;
+        case WM_COMMAND:
+            switch (LOWORD(wParam)) {
+            case kBtnSnip:
+                if (callbacks_.onCapture) callbacks_.onCapture();
+                return 0;
+            case kBtnPaste:
+                if (callbacks_.onPaste) callbacks_.onPaste();
+                return 0;
+            case kBtnOpen:
+                if (callbacks_.onOpenReader) callbacks_.onOpenReader();
+                return 0;
+            case kBtnDock:
+                if (callbacks_.onOpenSidecar) callbacks_.onOpenSidecar();
+                return 0;
+            case kBtnHide:
+                set_visible(false);
+                if (callbacks_.onDismissPill) callbacks_.onDismissPill();
+                return 0;
+            default:
+                break;
+            }
+            break;
+        default:
+            break;
+        }
+        return DefWindowProcW(hwnd_, msg, wParam, lParam);
+    }
+
+    HINSTANCE instance_ = nullptr;
+    HWND hwnd_ = nullptr;
+    HWND btnSnip_ = nullptr;
+    HWND btnPaste_ = nullptr;
+    HWND btnOpen_ = nullptr;
+    HWND btnDock_ = nullptr;
+    HWND btnHide_ = nullptr;
+    HFONT font_ = nullptr;
+    HBRUSH bgBrush_ = nullptr;
+    ThemeId theme_ = ThemeId::WarmCream;
+    ReaderLanguage language_ = ReaderLanguage::English;
+    Callbacks callbacks_;
+};
+
+bool is_tileable_external_window(HWND candidate) {
+    if (candidate == nullptr || !IsWindow(candidate) ||
+        !IsWindowVisible(candidate) || IsIconic(candidate)) {
+        return false;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(candidate, &pid);
+    if (pid == GetCurrentProcessId()) {
+        return false;
+    }
+    const LONG_PTR exStyle = GetWindowLongPtrW(candidate, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOOLWINDOW) != 0 || (exStyle & WS_EX_NOACTIVATE) != 0) {
+        return false;
+    }
+    const LONG_PTR style = GetWindowLongPtrW(candidate, GWL_STYLE);
+    if ((style & WS_THICKFRAME) == 0 && (style & WS_CAPTION) == 0) {
+        return false;
+    }
+    wchar_t cls[64]{};
+    GetClassNameW(candidate, cls, 64);
+    if (_wcsicmp(cls, L"Progman") == 0 || _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+        _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
+        return false;
+    }
+    return GetWindowTextLengthW(candidate) > 0;
 }
 
 struct ApartmentGuard {
@@ -362,7 +758,8 @@ public:
     AppCoordinator(const AppCoordinator&) = delete;
     AppCoordinator& operator=(const AppCoordinator&) = delete;
 
-    bool create(HINSTANCE instance) {
+    bool create(HINSTANCE instance, const DesktopUiState& initialState) {
+        uiState_ = initialState;
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = &AppCoordinator::wnd_proc;
@@ -375,22 +772,173 @@ public:
         hwnd_ = CreateWindowExW(0, kCoordinatorClassName,
                                 L"Dyslexia Reader Coordinator", 0, 0, 0, 0, 0,
                                 HWND_MESSAGE, nullptr, instance, this);
-        return hwnd_ != nullptr;
+        if (hwnd_ == nullptr) {
+            return false;
+        }
+
+        QuickAccessPillWindow::Callbacks pillCbs;
+        pillCbs.onCapture = [this]() { request_capture(); };
+        pillCbs.onPaste = [this]() { read_clipboard(); };
+        pillCbs.onOpenReader = [this]() { show_and_focus_reader(); };
+        pillCbs.onOpenSidecar = [this]() {
+            remember_external_foreground_window();
+            switch_layout(DesktopLayoutVariant::SidecarDock);
+        };
+        pillCbs.onDismissPill = [this]() {
+            uiState_.quickAccessPill = false;
+            persist_ui_state();
+        };
+        quickPill_.create(instance, std::move(pillCbs));
+        quickPill_.update_theme(renderer_.profile().theme, uiState_.language);
+        return true;
     }
 
     DesktopLayoutVariant active_layout() const noexcept {
         return renderer_.layout_variant();
     }
 
-    void switch_layout(DesktopLayoutVariant variant) {
-        renderer_.set_layout_variant(variant);
-        show_and_focus_reader();
+    ReaderLanguage active_language() const noexcept {
+        return renderer_.language();
+    }
 
-        const wchar_t* layoutName = L"1. Standalone Studio Window";
+    bool is_quick_pill_enabled() const noexcept {
+        return uiState_.quickAccessPill;
+    }
+
+    bool is_auto_tile_enabled() const noexcept {
+        return uiState_.autoTileSidecar;
+    }
+
+    void remember_external_foreground_window() {
+        HWND fg = GetForegroundWindow();
+        if (is_tileable_external_window(fg)) {
+            lastExternalWindow_ = fg;
+        }
+    }
+
+    void tile_companion_for_sidecar(const RECT& sidecarRect) {
+        if (!uiState_.autoTileSidecar ||
+            renderer_.layout_variant() != DesktopLayoutVariant::SidecarDock ||
+            renderer_.is_sidecar_collapsed() ||
+            renderer_.mode() == ReaderMode::Focus) {
+            return;
+        }
+        remember_external_foreground_window();
+        HWND target = lastExternalWindow_;
+        if (!is_tileable_external_window(target)) {
+            // Find topmost visible external standard window on same monitor
+            HMONITOR dockMon =
+                MonitorFromRect(&sidecarRect, MONITOR_DEFAULTTONEAREST);
+            for (HWND w = GetTopWindow(nullptr); w != nullptr;
+                 w = GetWindow(w, GW_HWNDNEXT)) {
+                if (is_tileable_external_window(w) &&
+                    MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == dockMon) {
+                    target = w;
+                    lastExternalWindow_ = w;
+                    break;
+                }
+            }
+        }
+        if (!is_tileable_external_window(target)) {
+            return;
+        }
+        HMONITOR mon = MonitorFromRect(&sidecarRect, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon == nullptr || !GetMonitorInfoW(mon, &mi)) {
+            return;
+        }
+        const int availW = sidecarRect.left - mi.rcWork.left;
+        const int availH = mi.rcWork.bottom - mi.rcWork.top;
+        if (availW < 360 || availH < 280) {
+            return;
+        }
+        if (IsZoomed(target)) {
+            ShowWindow(target, SW_RESTORE);
+        }
+        SetWindowPos(target, nullptr, mi.rcWork.left, mi.rcWork.top, availW,
+                     availH, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void persist_ui_state() {
+        uiState_.mode = renderer_.mode();
+        uiState_.layoutVariant = renderer_.layout_variant();
+        uiState_.language = renderer_.language();
+        uiState_.compactToolbar = renderer_.is_compact_toolbar();
+        try {
+            profileStore_.save_ui_state(uiState_);
+        } catch (const std::exception& error) {
+            OutputDebugStringA("UI state save warning: ");
+            OutputDebugStringA(error.what());
+            OutputDebugStringA("\n");
+        }
+    }
+
+    void sync_quick_pill_visibility() {
+        const bool shouldShow =
+            uiState_.quickAccessPill && !renderer_.is_visible() && !captureActive_;
+        quickPill_.set_visible(shouldShow);
+    }
+
+    void toggle_quick_pill() {
+        uiState_.quickAccessPill = !uiState_.quickAccessPill;
+        persist_ui_state();
+        sync_quick_pill_visibility();
+    }
+
+    void toggle_auto_tile() {
+        uiState_.autoTileSidecar = !uiState_.autoTileSidecar;
+        persist_ui_state();
+        if (uiState_.autoTileSidecar &&
+            renderer_.layout_variant() == DesktopLayoutVariant::SidecarDock &&
+            renderer_.hwnd() != nullptr) {
+            RECT rc{};
+            if (GetWindowRect(renderer_.hwnd(), &rc)) {
+                tile_companion_for_sidecar(rc);
+            }
+        }
+    }
+
+    void switch_language(ReaderLanguage lang) {
+        ocrEngine_.set_language_tag(ocr_tag_for_language(lang));
+        if (renderer_.language() != lang) {
+            renderer_.set_language(lang);
+        }
+        uiState_.language = lang;
+        quickPill_.update_theme(renderer_.profile().theme, lang);
+        if (showingWelcomeDoc_) {
+            renderer_.set_document(build_welcome_document(lang));
+        }
+        persist_ui_state();
+
+        const wchar_t* label =
+            lang == ReaderLanguage::Romanian
+                ? L"Rom\u00E2n\u0103 (OCR ron + diacritice \u0103\u00E2\u00EE\u0219\u021B)"
+                : (lang == ReaderLanguage::BilingualEnRo
+                       ? L"Bilingual Auto (EN + RO)"
+                       : L"English (en-US)");
+        tray_.show_notification(L"Language Switched", label, false);
+    }
+
+    void switch_layout(DesktopLayoutVariant variant) {
+        remember_external_foreground_window();
+        renderer_.set_layout_variant(variant);
+        uiState_.layoutVariant = variant;
+        persist_ui_state();
+        show_and_focus_reader();
+        if (variant == DesktopLayoutVariant::SidecarDock &&
+            renderer_.hwnd() != nullptr) {
+            RECT rc{};
+            if (GetWindowRect(renderer_.hwnd(), &rc)) {
+                tile_companion_for_sidecar(rc);
+            }
+        }
+
+        const wchar_t* layoutName = L"1. Standalone Studio Window (Alt+1)";
         if (variant == DesktopLayoutVariant::FloatingSnippetCard) {
-            layoutName = L"2. In-Situ Snippet Card (Photo Pill & Submenus)";
+            layoutName = L"2. Context-Anchored In-Situ Snippet (Alt+2)";
         } else if (variant == DesktopLayoutVariant::SidecarDock) {
-            layoutName = L"3. Sidecar Reading Dock (Edge Pinned & Drawers)";
+            layoutName = L"3. 70/30 Split-Screen Sidecar Dock (Alt+3)";
         }
         tray_.show_notification(L"Layout Switched", layoutName, false);
     }
@@ -414,6 +962,7 @@ public:
                 L"Clipboard does not contain readable plain text.", true);
             return;
         }
+        showingWelcomeDoc_ = false;
         renderer_.set_document(build_reading_document_from_utf16(*text));
         show_and_focus_reader();
     }
@@ -421,7 +970,9 @@ public:
     void toggle_visibility() {
         if (renderer_.is_visible()) {
             renderer_.show(SW_HIDE);
+            sync_quick_pill_visibility();
         } else {
+            remember_external_foreground_window();
             show_and_focus_reader();
         }
     }
@@ -468,6 +1019,7 @@ public:
     void sync_insight_themes(ThemeId theme) {
         wordCloudWindow_.update_theme(theme);
         wordDefWindow_.update_theme(theme);
+        quickPill_.update_theme(theme, uiState_.language);
     }
 
     void open_web_playground() {
@@ -580,6 +1132,7 @@ public:
     }
 
     void show_and_focus_reader() {
+        quickPill_.set_visible(false);
         renderer_.show(SW_SHOW);
         if (renderer_.hwnd() != nullptr) {
             SetForegroundWindow(renderer_.hwnd());
@@ -588,6 +1141,7 @@ public:
 
     void shutdown() noexcept {
         shuttingDown_.store(true);
+        quickPill_.destroy();
         wordDefWindow_.close();
         wordCloudWindow_.close();
         if (ocrThread_.joinable()) {
@@ -653,7 +1207,9 @@ private:
             return;
         }
 
+        remember_external_foreground_window();
         captureActive_ = true;
+        quickPill_.set_visible(false);
         const bool wasVisible = renderer_.is_visible();
         if (wasVisible) {
             renderer_.show(SW_HIDE);
@@ -681,6 +1237,8 @@ private:
         if (!captured.has_value()) {
             if (wasVisible) {
                 show_and_focus_reader();
+            } else {
+                sync_quick_pill_visibility();
             }
             return;
         }
@@ -689,9 +1247,14 @@ private:
             ocrThread_.join();
         }
 
+        showingWelcomeDoc_ = false;
+        renderer_.set_snippet_anchor_rect(captured->desktopBounds);
         renderer_.set_document(build_reading_document_from_utf16(
-            u"Recognizing captured text with Tesseract OCR...\n\n"
-            u"Your formatted text will appear in a moment."));
+            uiState_.language == ReaderLanguage::Romanian
+                ? u"Se recunoa\u0219te textul selectat cu Tesseract OCR (Rom\u00E2n\u0103)...\n\n"
+                  u"Textul reformatat va ap\u0103rea \u00Eentr-o clip\u0103."
+                : u"Recognizing captured text with Tesseract OCR...\n\n"
+                  u"Your formatted text will appear in a moment."));
         show_and_focus_reader();
 
         const std::uint64_t jobId = ++latestJobId_;
@@ -853,6 +1416,10 @@ private:
         std::make_shared<FastWordLookupClient>();
     WordCloudWindow wordCloudWindow_;
     WordDefinitionWindow wordDefWindow_{wordLookupClient_};
+    QuickAccessPillWindow quickPill_;
+    DesktopUiState uiState_{};
+    HWND lastExternalWindow_ = nullptr;
+    bool showingWelcomeDoc_ = true;
 };
 
 bool has_minimized_flag(PWSTR cmdLine) {
@@ -886,9 +1453,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         JsonReadingProfileStore profileStore;
         const ReadingProfile initialProfile =
             profileStore.load().value_or(ReadingProfile{});
-        const ReaderMode initialMode = profileStore.load_reader_mode();
+        const DesktopUiState initialUiState = profileStore.load_ui_state();
 
-        TesseractOcrEngine ocrEngine("en-US");
+        TesseractOcrEngine ocrEngine(
+            ocr_tag_for_language(initialUiState.language));
         ParagraphRebuilder rebuilder;
         WindowsScreenCapturer capturer;
         Direct2DTextRenderer renderer(fontLoader, speechEngine.get());
@@ -896,7 +1464,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         AppCoordinator coordinator(renderer, capturer, ocrEngine, rebuilder,
                                    tray, profileStore);
 
-        if (!coordinator.create(instance)) {
+        if (!coordinator.create(instance, initialUiState)) {
             MessageBoxW(nullptr,
                         L"Could not initialize the Dyslexia Reader message coordinator.",
                         L"Dyslexia Reader", MB_OK | MB_ICONERROR);
@@ -905,8 +1473,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
 
         renderer.set_hide_on_close(true);
         renderer.set_profile(initialProfile);
-        renderer.set_mode(initialMode);
-        renderer.set_document(build_welcome_document());
+        renderer.set_compact_toolbar(initialUiState.compactToolbar);
+        renderer.set_language(initialUiState.language);
+        renderer.set_layout_variant(initialUiState.layoutVariant);
+        renderer.set_mode(initialUiState.mode);
+        renderer.set_document(build_welcome_document(initialUiState.language));
 
         renderer.set_on_profile_changed(
             [&profileStore, &coordinator](const ReadingProfile& updated) {
@@ -919,15 +1490,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
                     OutputDebugStringA("\n");
                 }
             });
-        renderer.set_on_mode_changed([&profileStore](ReaderMode mode) {
-            try {
-                profileStore.save_reader_mode(mode);
-            } catch (const std::exception& error) {
-                OutputDebugStringA("Mode save warning: ");
-                OutputDebugStringA(error.what());
-                OutputDebugStringA("\n");
-            }
+        renderer.set_on_mode_changed([&coordinator](ReaderMode) {
+            coordinator.persist_ui_state();
         });
+        renderer.set_on_language_changed(
+            [&coordinator](ReaderLanguage lang) {
+                coordinator.switch_language(lang);
+            });
+        renderer.set_on_compact_toolbar_changed([&coordinator](bool) {
+            coordinator.persist_ui_state();
+        });
+        renderer.set_on_visibility_changed([&coordinator](bool) {
+            coordinator.sync_quick_pill_visibility();
+        });
+        renderer.set_on_sidecar_bounds_changed(
+            [&coordinator](const RECT& sidecarRect) {
+                coordinator.tile_companion_for_sidecar(sidecarRect);
+            });
         renderer.set_on_capture_requested(
             [&coordinator]() { coordinator.request_capture(); });
         renderer.set_on_clipboard_requested(
@@ -948,6 +1527,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
             });
 
         renderer.create_reader_window(instance);
+        renderer.set_language(initialUiState.language);
+        if (initialUiState.layoutVariant !=
+            DesktopLayoutVariant::StandaloneWindow) {
+            renderer.set_layout_variant(initialUiState.layoutVariant);
+        }
 
         TrayCallbacks trayCallbacks;
         trayCallbacks.onCaptureRequested = [&coordinator]() {
@@ -982,6 +1566,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         trayCallbacks.currentLayoutVariant = [&coordinator]() {
             return coordinator.active_layout();
         };
+        trayCallbacks.onSwitchLanguageRequested =
+            [&coordinator](ReaderLanguage lang) {
+                coordinator.switch_language(lang);
+            };
+        trayCallbacks.currentLanguage = [&coordinator]() {
+            return coordinator.active_language();
+        };
+        trayCallbacks.onToggleQuickPillRequested = [&coordinator]() {
+            coordinator.toggle_quick_pill();
+        };
+        trayCallbacks.isQuickPillEnabled = [&coordinator]() {
+            return coordinator.is_quick_pill_enabled();
+        };
+        trayCallbacks.onToggleAutoTileRequested = [&coordinator]() {
+            coordinator.toggle_auto_tile();
+        };
+        trayCallbacks.isAutoTileEnabled = [&coordinator]() {
+            return coordinator.is_auto_tile_enabled();
+        };
+        trayCallbacks.onShowShortcutsRequested = [&renderer]() {
+            renderer.show_shortcut_help_overlay();
+        };
 
         if (!tray.create(instance, std::move(trayCallbacks))) {
             OutputDebugStringA(
@@ -1001,8 +1607,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
                                    wide_from_utf8_lossy(combined), true);
         }
 
+        (void)showCommand;
         if (!has_minimized_flag(cmdLine)) {
             coordinator.show_and_focus_reader();
+        } else {
+            coordinator.sync_quick_pill_visibility();
         }
 
         MSG msg{};

@@ -172,40 +172,202 @@ bool is_stop_word(std::string_view lowerWord) {
         "does",  "did",   "doing", "done",  "she",   "her",   "hers",  "him",
         "his",   "its",   "our",   "ours",  "out",   "off",   "too",   "use",
         "used",  "using", "one",   "two",   "may",   "can",   "now",   "way",
-        // Common Romanian stop words as well
+        // Common Romanian stop words (with and without diacritics)
         "sau",   "dar",   "din",   "prin",  "pentru","care",  "este",  "sunt",
         "fost",  "mai",   "cum",   "cel",   "cea",   "cei",   "cele",  "lui",
-        "lor",   "una",   "unui",  "unei",  "fara",  "peste", "sub",   "intre",
-        "doar",  "daca",  "cand",  "unde",  "atunci","acest", "acesta","aceasta",
+        "lor",   "una",   "unui",  "unei",  "fara",  "fără",  "peste", "sub",
+        "intre", "între", "doar",  "daca",  "dacă",  "cand",  "când",  "unde",
+        "atunci","acest", "acesta","aceasta","această","dupa","după",  "pana",
+        "până",  "catre", "către", "fiind", "avea",  "avem",  "avut",  "vor",
     };
     return kStopWords.find(lowerWord) != kStopWords.end();
 }
 
 std::string trim_word_punctuation(std::string_view raw) {
-    auto isEdgeGarbage = [](unsigned char ch) {
-        return std::isspace(ch) != 0 ||
-               (ch < 0x80 && std::isalpha(ch) == 0);
+    if (raw.empty()) {
+        return {};
+    }
+    std::wstring wide = wide_from_utf8(raw);
+    if (wide.empty()) {
+        return {};
+    }
+    auto isWordGlyph = [](wchar_t ch) {
+        return IsCharAlphaNumericW(ch) != FALSE || ch == L'\u0218' ||
+               ch == L'\u0219' || ch == L'\u021A' || ch == L'\u021B';
     };
     std::size_t start = 0;
-    while (start < raw.size() &&
-           isEdgeGarbage(static_cast<unsigned char>(raw[start]))) {
+    while (start < wide.size() && !isWordGlyph(wide[start])) {
         ++start;
     }
-    std::size_t end = raw.size();
-    while (end > start &&
-           isEdgeGarbage(static_cast<unsigned char>(raw[end - 1]))) {
+    std::size_t end = wide.size();
+    while (end > start && !isWordGlyph(wide[end - 1])) {
         --end;
     }
-    return std::string(raw.substr(start, end - start));
+    if (end <= start) {
+        return {};
+    }
+    return utf8_from_wide(std::wstring_view(wide.data() + start, end - start));
 }
 
 std::string lowercase_ascii(std::string s) {
+    if (s.empty()) {
+        return s;
+    }
+    bool hasNonAscii = false;
     for (char& ch : s) {
         if (static_cast<unsigned char>(ch) < 0x80) {
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        } else {
+            hasNonAscii = true;
         }
     }
-    return s;
+    if (!hasNonAscii) {
+        return s;
+    }
+    std::wstring wide = wide_from_utf8(s);
+    if (wide.empty()) {
+        return s;
+    }
+    CharLowerBuffW(wide.data(), static_cast<DWORD>(wide.size()));
+    for (wchar_t& wch : wide) {
+        if (wch == L'\u015F') wch = L'\u0219';
+        else if (wch == L'\u0163') wch = L'\u021B';
+    }
+    return utf8_from_wide(wide);
+}
+
+std::string strip_simple_html_tags(std::string_view html) {
+    std::string out;
+    out.reserve(html.size());
+    bool inTag = false;
+    for (std::size_t i = 0; i < html.size(); ++i) {
+        const char ch = html[i];
+        if (ch == '<') {
+            inTag = true;
+            continue;
+        }
+        if (ch == '>') {
+            inTag = false;
+            continue;
+        }
+        if (!inTag) {
+            out.push_back(ch);
+        }
+    }
+    // Collapse consecutive whitespace
+    std::string compact;
+    compact.reserve(out.size());
+    bool prevSpace = true;
+    for (unsigned char ch : out) {
+        if (std::isspace(ch) != 0) {
+            if (!prevSpace) {
+                compact.push_back(' ');
+                prevSpace = true;
+            }
+        } else {
+            compact.push_back(static_cast<char>(ch));
+            prevSpace = false;
+        }
+    }
+    if (!compact.empty() && compact.back() == ' ') {
+        compact.pop_back();
+    }
+    return compact;
+}
+
+void parse_wiktionary_ro_json(const std::string& jsonText,
+                              WordLookupResult& out) {
+    Json root;
+    try {
+        root = Json::parse(jsonText);
+    } catch (const Json::exception&) {
+        return;
+    }
+    if (!root.is_object()) {
+        return;
+    }
+    for (auto it = root.begin(); it != root.end(); ++it) {
+        if (!it.value().is_array()) {
+            continue;
+        }
+        // Prefer Romanian ('ro') entries first, otherwise accept other sections
+        const bool isRo = (it.key() == "ro");
+        if (!isRo && !out.definitions.empty()) {
+            continue;
+        }
+        for (const auto& sec : it.value()) {
+            if (!sec.is_object()) {
+                continue;
+            }
+            std::string pos = "Română";
+            if (sec.contains("partOfSpeech") && sec["partOfSpeech"].is_string()) {
+                pos = sec["partOfSpeech"].get<std::string>();
+            }
+            if (sec.contains("definitions") && sec["definitions"].is_array()) {
+                for (const auto& defObj : sec["definitions"]) {
+                    if (out.definitions.size() >= kMaxDefinitions) {
+                        break;
+                    }
+                    if (!defObj.is_object() || !defObj.contains("definition") ||
+                        !defObj["definition"].is_string()) {
+                        continue;
+                    }
+                    std::string cleanDef = strip_simple_html_tags(
+                        defObj["definition"].get<std::string>());
+                    if (!cleanDef.empty()) {
+                        WordDefinitionEntry entry;
+                        entry.partOfSpeech = pos;
+                        entry.definition = std::move(cleanDef);
+                        if (defObj.contains("examples") &&
+                            defObj["examples"].is_array() &&
+                            !defObj["examples"].empty() &&
+                            defObj["examples"][0].is_string()) {
+                            entry.example = strip_simple_html_tags(
+                                defObj["examples"][0].get<std::string>());
+                        }
+                        out.definitions.push_back(std::move(entry));
+                    }
+                }
+            }
+        }
+    }
+}
+
+POINT compute_non_occluding_companion_pos(HWND owner, int winW, int winH) {
+    RECT work{0, 0, 1280, 800};
+    HMONITOR mon = MonitorFromWindow(
+        owner != nullptr ? owner : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon != nullptr && GetMonitorInfoW(mon, &mi)) {
+        work = mi.rcWork;
+    }
+    RECT ownerRect{};
+    if (owner == nullptr || !GetWindowRect(owner, &ownerRect)) {
+        return POINT{
+            work.left + std::max(0L, (work.right - work.left - winW) / 2),
+            work.top + std::max(0L, (work.bottom - work.top - winH) / 2)};
+    }
+
+    constexpr int kGap = 12;
+    int x = ownerRect.right + kGap;
+    int y = std::clamp<long>(ownerRect.top + 36, work.top + 8,
+                             std::max(work.top + 8, work.bottom - winH - 8));
+
+    // 1. Place immediately to the right of the reader if room exists
+    if (ownerRect.right + kGap + winW <= work.right) {
+        x = ownerRect.right + kGap;
+    }
+    // 2. Place immediately to the left of the reader (e.g. Sidecar Dock!)
+    else if (ownerRect.left - kGap - winW >= work.left) {
+        x = ownerRect.left - kGap - winW;
+    }
+    // 3. Fallback: anchor bottom-right of work area so top reading lines stay visible
+    else {
+        x = std::max(work.left + 8, work.right - winW - 12);
+        y = std::max(work.top + 8, work.bottom - winH - 12);
+    }
+    return POINT{x, y};
 }
 
 std::string percent_encode_utf8(std::string_view input) {
@@ -632,6 +794,16 @@ WordLookupResult FastWordLookupClient::lookup(const std::string& rawWord) {
         }
     }
 
+    if (result.definitions.empty()) {
+        FetchOutcome roWiki;
+        if (https_get_json(L"ro.wiktionary.org",
+                           L"/api/rest_v1/page/definition/" + encoded,
+                           roWiki.body, roWiki.status) &&
+            !roWiki.body.empty()) {
+            parse_wiktionary_ro_json(roWiki.body, result);
+        }
+    }
+
     if (result.definitions.empty() && result.synonyms.empty()) {
         if (dictRes.status == 404 && (synRes.ok || synRes.status == 200)) {
             result.errorMessage =
@@ -685,20 +857,21 @@ void WordCloudWindow::show(HWND owner, ThemeId theme,
     RegisterClassExW(&wc);
 
     if (hwnd_ == nullptr || !IsWindow(hwnd_)) {
-        int x = CW_USEDEFAULT;
-        int y = CW_USEDEFAULT;
         constexpr int kW = 700;
         constexpr int kH = 480;
-        RECT ownerRect{};
-        if (owner != nullptr && GetWindowRect(owner, &ownerRect)) {
-            x = ownerRect.left +
-                ((ownerRect.right - ownerRect.left - kW) / 2);
-            y = ownerRect.top +
-                ((ownerRect.bottom - ownerRect.top - kH) / 2);
-        }
+        const POINT pos = compute_non_occluding_companion_pos(owner, kW, kH);
         hwnd_ = CreateWindowExW(
             0, kClassName, L"Document Word Cloud — Click any word to define & jump",
-            WS_OVERLAPPEDWINDOW, x, y, kW, kH, owner, nullptr, instance, this);
+            WS_OVERLAPPEDWINDOW, pos.x, pos.y, kW, kH, owner, nullptr, instance, this);
+    } else if (!IsWindowVisible(hwnd_)) {
+        RECT cur{};
+        if (GetWindowRect(hwnd_, &cur)) {
+            const int curW = cur.right - cur.left;
+            const int curH = cur.bottom - cur.top;
+            const POINT pos = compute_non_occluding_companion_pos(owner, curW, curH);
+            SetWindowPos(hwnd_, nullptr, pos.x, pos.y, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 
     if (hwnd_ != nullptr) {
@@ -1083,20 +1256,23 @@ void WordDefinitionWindow::show_word(HWND owner, ThemeId theme,
     RegisterClassExW(&wc);
 
     if (hwnd_ == nullptr || !IsWindow(hwnd_)) {
-        int x = CW_USEDEFAULT;
-        int y = CW_USEDEFAULT;
         constexpr int kW = 580;
         constexpr int kH = 500;
-        RECT ownerRect{};
-        if (owner != nullptr && GetWindowRect(owner, &ownerRect)) {
-            x = ownerRect.right - kW - 24;
-            y = ownerRect.top + 88;
-        }
+        const POINT pos = compute_non_occluding_companion_pos(owner, kW, kH);
         hwnd_ = CreateWindowExW(
             WS_EX_TOOLWINDOW, kClassName,
             L"Quick Definition & Synonyms — Tabbed Browser",
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VSCROLL,
-            x, y, kW, kH, owner, nullptr, instance, this);
+            pos.x, pos.y, kW, kH, owner, nullptr, instance, this);
+    } else if (!IsWindowVisible(hwnd_)) {
+        RECT cur{};
+        if (GetWindowRect(hwnd_, &cur)) {
+            const int curW = cur.right - cur.left;
+            const int curH = cur.bottom - cur.top;
+            const POINT pos = compute_non_occluding_companion_pos(owner, curW, curH);
+            SetWindowPos(hwnd_, nullptr, pos.x, pos.y, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 
     if (hwnd_ != nullptr) {

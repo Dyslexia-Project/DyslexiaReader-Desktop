@@ -2,6 +2,7 @@
 
 #include "dyslexia_reader/interfaces.hpp"
 
+#include <mutex>
 #include <string>
 
 namespace dyslexia_reader {
@@ -13,9 +14,11 @@ public:
     OcrResult recognize(const CapturedImage& image) override;
     OcrResult recognize_file(const std::string& imagePath);
 
-    const std::string& language_tag() const noexcept { return languageTag_; }
+    void set_language_tag(std::string languageTag);
+    std::string language_tag() const;
 
 private:
+    mutable std::mutex mutex_;
     std::string languageTag_;
 };
 

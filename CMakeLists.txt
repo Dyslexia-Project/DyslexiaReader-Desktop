@@ -86,25 +86,27 @@ if(DYSLEXIA_ENABLE_TESSERACT)
 endif()
 
 # ==============================================================================
-# 2. Descarcare automata a modelului OCR (eng.traineddata)
+# 2. Descarcare automata a modelelor OCR (eng.traineddata & ron.traineddata)
 # ==============================================================================
 if(DYSLEXIA_ENABLE_TESSERACT)
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/tessdata")
-    if(NOT EXISTS "${CMAKE_BINARY_DIR}/tessdata/eng.traineddata")
-        message(STATUS "[OCR] Se descarca modelul de limba engleza (eng.traineddata)...")
-        file(DOWNLOAD
-            "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata"
-            "${CMAKE_BINARY_DIR}/tessdata/eng.traineddata"
-            SHOW_PROGRESS
-            STATUS _traineddata_status
-        )
-        list(GET _traineddata_status 0 _traineddata_code)
-        if(NOT _traineddata_code EQUAL 0)
-            file(REMOVE "${CMAKE_BINARY_DIR}/tessdata/eng.traineddata")
-            list(GET _traineddata_status 1 _traineddata_error)
-            message(WARNING "[OCR] Descarcarea eng.traineddata a esuat (${_traineddata_error}).")
+    foreach(_ocr_lang IN ITEMS eng ron)
+        if(NOT EXISTS "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata")
+            message(STATUS "[OCR] Se descarca modelul de limba (${_ocr_lang}.traineddata)...")
+            file(DOWNLOAD
+                "https://github.com/tesseract-ocr/tessdata_fast/raw/main/${_ocr_lang}.traineddata"
+                "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata"
+                SHOW_PROGRESS
+                STATUS _traineddata_status
+            )
+            list(GET _traineddata_status 0 _traineddata_code)
+            if(NOT _traineddata_code EQUAL 0)
+                file(REMOVE "${CMAKE_BINARY_DIR}/tessdata/${_ocr_lang}.traineddata")
+                list(GET _traineddata_status 1 _traineddata_error)
+                message(WARNING "[OCR] Descarcarea ${_ocr_lang}.traineddata a esuat (${_traineddata_error}).")
+            endif()
         endif()
-    endif()
+    endforeach()
 endif()
 
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")

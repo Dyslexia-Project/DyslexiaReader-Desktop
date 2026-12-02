@@ -28,6 +28,12 @@ constexpr UINT kCmdOpenWebPlayground = 4008;
 constexpr UINT kCmdLayoutVariant1 = 4011;
 constexpr UINT kCmdLayoutVariant2 = 4012;
 constexpr UINT kCmdLayoutVariant3 = 4013;
+constexpr UINT kCmdLangEnglish = 4021;
+constexpr UINT kCmdLangRomanian = 4022;
+constexpr UINT kCmdLangBilingual = 4023;
+constexpr UINT kCmdToggleQuickPill = 4031;
+constexpr UINT kCmdToggleAutoTile = 4032;
+constexpr UINT kCmdShowShortcuts = 4033;
 
 struct HotkeySpec {
     int id;
@@ -228,7 +234,36 @@ void WindowsTrayShell::show_context_menu() const {
                 kCmdLayoutVariant3, L"3. Sidecar Reading Dock (Edge Pinned)");
 
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(layoutSubMenu),
-                L"Layout Variant (Design Alternatives)");
+                L"Layout Variant (HCI Alternatives)");
+
+    HMENU langSubMenu = CreatePopupMenu();
+    const ReaderLanguage activeLang =
+        callbacks_.currentLanguage ? callbacks_.currentLanguage()
+                                   : ReaderLanguage::English;
+    AppendMenuW(langSubMenu,
+                MF_STRING | (activeLang == ReaderLanguage::English ? MF_CHECKED : 0),
+                kCmdLangEnglish, L"English (en-US)");
+    AppendMenuW(langSubMenu,
+                MF_STRING | (activeLang == ReaderLanguage::Romanian ? MF_CHECKED : 0),
+                kCmdLangRomanian, L"Rom\u00E2n\u0103 (ro-RO)");
+    AppendMenuW(langSubMenu,
+                MF_STRING | (activeLang == ReaderLanguage::BilingualEnRo ? MF_CHECKED : 0),
+                kCmdLangBilingual, L"Bilingual Auto (EN + RO)");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(langSubMenu),
+                L"OCR & Reader Language (EN / RO)");
+
+    const bool pillEnabled =
+        callbacks_.isQuickPillEnabled ? callbacks_.isQuickPillEnabled() : true;
+    const bool autoTileEnabled =
+        callbacks_.isAutoTileEnabled ? callbacks_.isAutoTileEnabled() : true;
+    AppendMenuW(menu, MF_STRING | (pillEnabled ? MF_CHECKED : 0),
+                kCmdToggleQuickPill,
+                L"Quick-Access Edge Pill (When Hidden)");
+    AppendMenuW(menu, MF_STRING | (autoTileEnabled ? MF_CHECKED : 0),
+                kCmdToggleAutoTile,
+                L"Auto-Tile Source Window in Sidecar (70/30)");
+    AppendMenuW(menu, MF_STRING, kCmdShowShortcuts,
+                L"Keyboard & Mouse Shortcuts\tF1");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdImportShareCode,
                 L"Import Profile by Share Code...");
@@ -282,6 +317,36 @@ void WindowsTrayShell::show_context_menu() const {
     case kCmdLayoutVariant3:
         if (callbacks_.onSwitchLayoutRequested) {
             callbacks_.onSwitchLayoutRequested(DesktopLayoutVariant::SidecarDock);
+        }
+        break;
+    case kCmdLangEnglish:
+        if (callbacks_.onSwitchLanguageRequested) {
+            callbacks_.onSwitchLanguageRequested(ReaderLanguage::English);
+        }
+        break;
+    case kCmdLangRomanian:
+        if (callbacks_.onSwitchLanguageRequested) {
+            callbacks_.onSwitchLanguageRequested(ReaderLanguage::Romanian);
+        }
+        break;
+    case kCmdLangBilingual:
+        if (callbacks_.onSwitchLanguageRequested) {
+            callbacks_.onSwitchLanguageRequested(ReaderLanguage::BilingualEnRo);
+        }
+        break;
+    case kCmdToggleQuickPill:
+        if (callbacks_.onToggleQuickPillRequested) {
+            callbacks_.onToggleQuickPillRequested();
+        }
+        break;
+    case kCmdToggleAutoTile:
+        if (callbacks_.onToggleAutoTileRequested) {
+            callbacks_.onToggleAutoTileRequested();
+        }
+        break;
+    case kCmdShowShortcuts:
+        if (callbacks_.onShowShortcutsRequested) {
+            callbacks_.onShowShortcutsRequested();
         }
         break;
     case kCmdImportShareCode:

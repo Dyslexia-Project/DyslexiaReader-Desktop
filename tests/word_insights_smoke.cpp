@@ -53,10 +53,13 @@ int main() {
         }
     }
 
-    // 2. Word normalization.
+    // 2. Word normalization (ASCII + Romanian Unicode quotes & diacritics).
     {
         CHECK(FastWordLookupClient::normalize_lookup_word("  \"Clarity!\" ") ==
               "clarity");
+        CHECK(FastWordLookupClient::normalize_lookup_word(
+                  " \xE2\x80\x9E\xC3\x8E" "nv\xC4\x83\xC8\x9B" "area!\xE2\x80\x9D ") ==
+              "\xC3\xAE" "nv\xC4\x83\xC8\x9B" "area");
         CHECK(FastWordLookupClient::normalize_lookup_word("...").empty());
     }
 

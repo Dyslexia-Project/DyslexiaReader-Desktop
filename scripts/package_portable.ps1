@@ -57,15 +57,17 @@ foreach ($dir in $dllSearchDirs) {
 }
 Write-Host "Bundled runtime DLLs: $($copiedDlls.Count)"
 
-# Copy OCR traineddata so Tesseract works from any working directory on a clean PC.
-$tessdataSrc = Join-Path $resolvedBuild "tessdata\eng.traineddata"
-if (Test-Path $tessdataSrc) {
-    $tessdataDest = Join-Path $resolvedOutput "tessdata"
-    New-Item -ItemType Directory -Force -Path $tessdataDest | Out-Null
-    Copy-Item $tessdataSrc -Destination $tessdataDest
-    Write-Host "Bundled OCR model: tessdata\eng.traineddata"
-} else {
-    Write-Warning "eng.traineddata not found at '$tessdataSrc'."
+# Copy OCR traineddata (English + Romanian) so Tesseract works from any working directory on a clean PC.
+$tessdataDest = Join-Path $resolvedOutput "tessdata"
+New-Item -ItemType Directory -Force -Path $tessdataDest | Out-Null
+foreach ($langModel in @("eng.traineddata", "ron.traineddata")) {
+    $tessdataSrc = Join-Path $resolvedBuild "tessdata\$langModel"
+    if (Test-Path $tessdataSrc) {
+        Copy-Item $tessdataSrc -Destination $tessdataDest
+        Write-Host "Bundled OCR model: tessdata\$langModel"
+    } else {
+        Write-Warning "$langModel not found at '$tessdataSrc'."
+    }
 }
 
 # Copy bundled font assets & license notices.

@@ -95,6 +95,58 @@ ReaderMode string_to_mode(const std::string& value, ReaderMode fallback) {
     return fallback;
 }
 
+const char* layout_to_string(DesktopLayoutVariant variant) {
+    switch (variant) {
+    case DesktopLayoutVariant::StandaloneWindow:
+        return "standalone";
+    case DesktopLayoutVariant::FloatingSnippetCard:
+        return "snippet";
+    case DesktopLayoutVariant::SidecarDock:
+        return "sidecar";
+    }
+    return "standalone";
+}
+
+DesktopLayoutVariant string_to_layout(const std::string& value,
+                                      DesktopLayoutVariant fallback) {
+    if (value == "standalone") {
+        return DesktopLayoutVariant::StandaloneWindow;
+    }
+    if (value == "snippet") {
+        return DesktopLayoutVariant::FloatingSnippetCard;
+    }
+    if (value == "sidecar") {
+        return DesktopLayoutVariant::SidecarDock;
+    }
+    return fallback;
+}
+
+const char* language_to_string(ReaderLanguage lang) {
+    switch (lang) {
+    case ReaderLanguage::English:
+        return "en-US";
+    case ReaderLanguage::Romanian:
+        return "ro-RO";
+    case ReaderLanguage::BilingualEnRo:
+        return "en+ro";
+    }
+    return "en-US";
+}
+
+ReaderLanguage string_to_language(const std::string& value,
+                                  ReaderLanguage fallback) {
+    if (value == "en-US" || value == "eng" || value == "en") {
+        return ReaderLanguage::English;
+    }
+    if (value == "ro-RO" || value == "ron" || value == "ro") {
+        return ReaderLanguage::Romanian;
+    }
+    if (value == "en+ro" || value == "eng+ron" || value == "bilingual") {
+        return ReaderLanguage::BilingualEnRo;
+    }
+    return fallback;
+}
+
 void validate_profile_for_save(const ReadingProfile& profile) {
     if (profile.schemaVersion != 1) {
         throw ReaderError(ReaderErrorCode::InvalidProfile,
@@ -318,15 +370,26 @@ void JsonReadingProfileStore::save(const ReadingProfile& profile) {
 }
 
 ReaderMode JsonReadingProfileStore::load_reader_mode() const {
+    return load_ui_state().mode;
+}
+
+void JsonReadingProfileStore::save_reader_mode(ReaderMode mode) const {
+    DesktopUiState state = load_ui_state();
+    state.mode = mode;
+    save_ui_state(state);
+}
+
+DesktopUiState JsonReadingProfileStore::load_ui_state() const {
+    DesktopUiState state;
     const auto path = ui_state_path();
     std::error_code ec;
     if (!std::filesystem::exists(path, ec) || ec) {
-        return ReaderMode::Floating;
+        return state;
     }
 
     std::ifstream in(path, std::ios::binary);
     if (!in.is_open()) {
-        return ReaderMode::Floating;
+        return state;
     }
 
     try {
@@ -335,20 +398,47 @@ ReaderMode JsonReadingProfileStore::load_reader_mode() const {
         if (doc.is_object()) {
             if (const auto it = doc.find("mode");
                 it != doc.end() && it->is_string()) {
-                return string_to_mode(it->get<std::string>(),
-                                      ReaderMode::Floating);
+                state.mode =
+                    string_to_mode(it->get<std::string>(), state.mode);
+            }
+            if (const auto it = doc.find("layoutVariant");
+                it != doc.end() && it->is_string()) {
+                state.layoutVariant = string_to_layout(
+                    it->get<std::string>(), state.layoutVariant);
+            }
+            if (const auto it = doc.find("language");
+                it != doc.end() && it->is_string()) {
+                state.language =
+                    string_to_language(it->get<std::string>(), state.language);
+            }
+            if (const auto it = doc.find("compactToolbar");
+                it != doc.end() && it->is_boolean()) {
+                state.compactToolbar = it->get<bool>();
+            }
+            if (const auto it = doc.find("quickAccessPill");
+                it != doc.end() && it->is_boolean()) {
+                state.quickAccessPill = it->get<bool>();
+            }
+            if (const auto it = doc.find("autoTileSidecar");
+                it != doc.end() && it->is_boolean()) {
+                state.autoTileSidecar = it->get<bool>();
             }
         }
     } catch (const std::exception&) {
         OutputDebugStringA("Ignored corrupted ui-state.json.\n");
     }
-    return ReaderMode::Floating;
+    return state;
 }
 
-void JsonReadingProfileStore::save_reader_mode(ReaderMode mode) const {
+void JsonReadingProfileStore::save_ui_state(const DesktopUiState& state) const {
     const json payload = {
         {"schemaVersion", 1},
-        {"mode", mode_to_string(mode)},
+        {"mode", mode_to_string(state.mode)},
+        {"layoutVariant", layout_to_string(state.layoutVariant)},
+        {"language", language_to_string(state.language)},
+        {"compactToolbar", state.compactToolbar},
+        {"quickAccessPill", state.quickAccessPill},
+        {"autoTileSidecar", state.autoTileSidecar},
     };
     write_json_atomic(ui_state_path(), payload);
 }
