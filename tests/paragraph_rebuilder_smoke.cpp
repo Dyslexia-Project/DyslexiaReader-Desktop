@@ -92,6 +92,10 @@ void test_hyphen_wrap_and_paragraph_breaks() {
     CHECK(slice(doc.text, doc.words[1].text) == u"multisyllable");
     CHECK(doc.words[1].sourceBounds.x == 20.0F);
     CHECK(doc.words[1].sourceBounds.width == 170.0F);
+    CHECK(doc.reconstructedWords.size() == 1);
+    CHECK(doc.reconstructedWords[0].text.start == doc.words[1].text.start);
+    CHECK(doc.reconstructedWords[0].literalText == u"multi-\nsyllable");
+    CHECK(doc.reconstructedWords[0].reconstructedText == u"multisyllable");
 }
 
 void test_utf8_clipboard_rebuilder() {

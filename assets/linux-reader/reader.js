@@ -26,6 +26,8 @@
     state: "reader-get-state",
     capture: "reader-capture",
     openImage: "reader-open-image",
+    openFile: "reader-open-file",
+    chooseFile: "reader-choose-file",
     saveProfile: "reader-save-profile",
     setFocus: "reader-set-focus",
     voices: "speech-get-voices",
@@ -74,6 +76,83 @@
       const remainder = word[2].slice(emphasis.length) + word[3];
       return `<span>${escapeHtml(word[1])}<strong>${escapeHtml(emphasis)}</strong>${escapeHtml(remainder)}</span>`;
     }).join("");
+  }
+
+  function validRange(range, textLength) {
+    if (!range || !Number.isInteger(range.start) ||
+        !Number.isInteger(range.length) || range.start < 0 ||
+        range.length <= 0 || range.start + range.length > textLength) {
+      return null;
+    }
+    return { start: range.start, end: range.start + range.length };
+  }
+
+  function renderDocumentMarkup(text, reconstructedWords = [],
+                                highlights = {}, bionic = false) {
+    const source = String(text);
+    const sentence = validRange(highlights.sentence, source.length);
+    const word = validRange(highlights.word, source.length);
+    const candidates = [];
+    for (const candidate of reconstructedWords) {
+      const range = validRange(candidate, source.length);
+      if (!range || typeof candidate.literalText !== "string" ||
+          typeof candidate.reconstructedText !== "string" ||
+          !candidate.reconstructedText) {
+        continue;
+      }
+      candidates.push({ ...range, literalText: candidate.literalText,
+        reconstructedText: candidate.reconstructedText });
+    }
+    candidates.sort((left, right) => left.start - right.start);
+    const chips = [];
+    for (const candidate of candidates) {
+      if (chips.length === 0 || candidate.start >= chips[chips.length - 1].end) {
+        chips.push(candidate);
+      }
+    }
+
+    const boundaries = new Set([0, source.length]);
+    for (const range of [sentence, word]) {
+      if (range) {
+        boundaries.add(range.start);
+        boundaries.add(range.end);
+      }
+    }
+    for (const chip of chips) {
+      boundaries.add(chip.start);
+      boundaries.add(chip.end);
+    }
+    const positions = [...boundaries]
+      .filter((position) => !chips.some((chip) =>
+        position > chip.start && position < chip.end))
+      .sort((left, right) => left - right);
+    let markup = "";
+    let chipIndex = 0;
+    for (let index = 0; index + 1 < positions.length; index += 1) {
+      const start = positions[index];
+      const end = positions[index + 1];
+      if (end <= start) {
+        continue;
+      }
+      const chip = chips[chipIndex];
+      let rendered;
+      if (chip && chip.start === start && chip.end === end) {
+        const label = chip.reconstructedText;
+        rendered = `<button type="button" class="reconstructed-word-chip" contenteditable="false" tabindex="0" title="Original OCR fragments: ${escapeHtml(chip.literalText)}" aria-label="Reconstructed word ${escapeHtml(label)}. Original fragments: ${escapeHtml(chip.literalText)}">${bionic ? bionicMarkup(label) : escapeHtml(label)}</button>`;
+        chipIndex += 1;
+      } else {
+        const segment = source.slice(start, end);
+        rendered = bionic ? bionicMarkup(segment) : escapeHtml(segment);
+      }
+      if (word && start >= word.start && end <= word.end) {
+        rendered = `<span class="word-highlight">${rendered}</span>`;
+      }
+      if (sentence && start >= sentence.start && end <= sentence.end) {
+        rendered = `<span class="sentence-highlight">${rendered}</span>`;
+      }
+      markup += rendered;
+    }
+    return markup;
   }
 
   function validateProfile(profile) {
@@ -137,8 +216,11 @@
     let profile = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
     let focusMode = false;
     let saveTimer = 0;
-    let renderedText = null;
-    let renderedBionic = null;
+    let renderedMarkup = null;
+    let reconstructedWords = [];
+    let activeHighlights = { sentence: null, word: null };
+    let speechCapabilities = { wordTiming: false, sentenceTiming: false };
+    const syncStatus = byId("sync-status");
 
     const setStatus = (message) => {
       status.textContent = message;
@@ -148,16 +230,25 @@
     };
     const renderContent = () => {
       const text = content.textContent;
-      if (text !== renderedText ||
-          profile.aids.bionicReading !== renderedBionic) {
-        content.innerHTML = profile.aids.bionicReading
-          ? bionicMarkup(text)
-          : escapeHtml(text);
-        renderedText = text;
-        renderedBionic = profile.aids.bionicReading;
+      const markup = renderDocumentMarkup(text, reconstructedWords,
+        profile.aids.bimodalHighlighting ? activeHighlights : {},
+        profile.aids.bionicReading);
+      if (markup !== renderedMarkup) {
+        content.innerHTML = markup;
+        renderedMarkup = markup;
       }
       content.setAttribute("aria-label", text || "Editable reading text");
       updateEmptyState();
+    };
+    const setDocument = (nextDocument) => {
+      const text = typeof nextDocument?.text === "string"
+        ? nextDocument.text : "";
+      reconstructedWords = Array.isArray(nextDocument?.reconstructedWords)
+        ? nextDocument.reconstructedWords : [];
+      activeHighlights = { sentence: null, word: null };
+      renderedMarkup = null;
+      content.textContent = text;
+      renderContent();
     };
     const applyProfile = (nextProfile) => {
       profile = validateProfile(nextProfile);
@@ -247,7 +338,12 @@
     controls.fontSize.addEventListener("input", () => {
       controls.fontSizeValue.value = `${controls.fontSize.value} pt`;
     });
-    content.addEventListener("input", updateEmptyState);
+    content.addEventListener("input", () => {
+      reconstructedWords = [];
+      activeHighlights = { sentence: null, word: null };
+      renderedMarkup = null;
+      updateEmptyState();
+    });
     content.addEventListener("blur", renderContent);
     content.addEventListener("keydown", (event) => {
       if (!profile.aids.readingRuler || !event.altKey ||
@@ -274,8 +370,7 @@
       try {
         const result = await bridge(COMMANDS.capture);
         if (result.text) {
-          content.textContent = result.text;
-          renderContent();
+          setDocument(result);
           setStatus("Text captured and ready to read.");
         } else {
           setStatus("Capture was canceled or contained no readable text.");
@@ -285,17 +380,55 @@
       }
     });
     byId("open-image-button").addEventListener("click", async () => {
-      const path = byId("image-path").value.trim();
+      const path = byId("file-path").value.trim();
       if (!path) {
-        setStatus("Enter an image file path first.");
+        setStatus("Choose an image file first.");
         return;
       }
-      setStatus("Reading image…");
+      setStatus("Reading image offline…");
       try {
-        const result = await bridge(COMMANDS.openImage, { path });
-        content.textContent = result.text;
-        renderContent();
-        setStatus("Image text is ready to read.");
+        const result = await bridge(COMMANDS.openFile, {
+          path,
+          mode: "offline-image"
+        });
+        setDocument(result);
+        setStatus("Image text was recognized on this device.");
+      } catch (error) {
+        setStatus(error.message);
+      }
+    });
+    byId("choose-file-button").addEventListener("click", async () => {
+      try {
+        const result = await bridge(COMMANDS.chooseFile);
+        if (result.path) {
+          byId("file-path").value = result.path;
+          setStatus("File selected. Choose offline image reading or cloud extraction.");
+        }
+      } catch (error) {
+        setStatus(error.message);
+      }
+    });
+    byId("cloud-extract-button").addEventListener("click", async () => {
+      const path = byId("file-path").value.trim();
+      if (!path) {
+        setStatus("Choose a document or handwriting image first.");
+        return;
+      }
+      const confirmed = window.confirm(
+        "Privacy notice: the selected file will be sent over HTTPS to the configured Dyslexia Reader extraction service. Continue?");
+      if (!confirmed) {
+        setStatus("Cloud extraction was canceled; the file was not sent.");
+        return;
+      }
+      setStatus("Sending the confirmed file for cloud extraction…");
+      try {
+        const result = await bridge(COMMANDS.openFile, {
+          path,
+          mode: "cloud",
+          confirmed: true
+        });
+        setDocument(result);
+        setStatus("Extracted text is ready to read.");
       } catch (error) {
         setStatus(error.message);
       }
@@ -356,7 +489,9 @@
           voiceId: byId("voice-select").value,
           rate: Number(byId("speech-rate").value)
         });
-        setStatus("Speech playback started; this voice provides no word timing.");
+        setStatus(speechCapabilities.wordTiming
+          ? "Speech playback started with synchronized highlighting."
+          : "Speech playback started; synchronized highlighting is unavailable.");
       } catch (error) {
         setStatus(error.message);
       }
@@ -372,10 +507,13 @@
         .catch((error) => setStatus(error.message)));
 
     bridge(COMMANDS.state).then((state) => {
-      if (state.text) {
-        content.textContent = state.text;
-      }
+      setDocument(state);
       applyProfile(state.profile || DEFAULT_PROFILE);
+      focusMode = state.mode === "focus";
+      document.body.classList.toggle("focus-mode", focusMode);
+      byId("focus-button").setAttribute("aria-pressed", String(focusMode));
+      byId("focus-button").textContent =
+        focusMode ? "Exit focus mode" : "Focus mode";
       if (state.message) {
         setStatus(state.message);
       } else {
@@ -384,6 +522,14 @@
     }).catch((error) => setStatus(error.message));
 
     bridge(COMMANDS.voices).then((result) => {
+      speechCapabilities = {
+        wordTiming: Boolean(result.wordTiming),
+        sentenceTiming: Boolean(result.sentenceTiming)
+      };
+      syncStatus.textContent = speechCapabilities.wordTiming &&
+        speechCapabilities.sentenceTiming
+        ? "Sentence and word timing are available for this voice."
+        : "Word and sentence timing are unavailable for this voice.";
       const select = byId("voice-select");
       select.replaceChildren();
       for (const voice of result.voices) {
@@ -413,6 +559,11 @@
     const updateSpeechState = async () => {
       try {
         const state = await bridge(COMMANDS.speechStatus);
+        activeHighlights = speechCapabilities.wordTiming &&
+          speechCapabilities.sentenceTiming
+          ? { sentence: state.sentence, word: state.word }
+          : { sentence: null, word: null };
+        renderContent();
         const active = state.state === "playing" || state.state === "paused";
         byId("pause-button").disabled = state.state !== "playing";
         byId("resume-button").disabled = state.state !== "paused";
@@ -433,6 +584,7 @@
     bionicMarkup,
     clamp,
     escapeHtml,
+    renderDocumentMarkup,
     validateProfile
   });
 

@@ -18,12 +18,18 @@ assert.doesNotMatch(html, /<script[^>]+src=["']https?:/iu);
 assert.doesNotMatch(html, /<link[^>]+href=["']https?:/iu);
 assert.match(html, /id="reading-content"/u);
 assert.match(html, /id="focus-button"/u);
+assert.match(html, /id="cloud-extract-button"/u);
+assert.match(html, /only after you confirm the upload/u);
 assert.match(css, /#fffdd0/iu);
 assert.match(css, /#f4ecd8/iu);
 assert.match(css, /#121212/iu);
 assert.match(css, /:focus-visible/u);
 assert.match(css, /--line-width/u);
 assert.match(css, /min-height: 44px/u);
+assert.match(css, /\.sentence-highlight/u);
+assert.match(css, /\.word-highlight/u);
+assert.match(css, /\.reconstructed-word-chip/u);
+assert.match(css, /--word-highlight-text/u);
 
 assert.equal(ui.clamp(80, 14, 48), 48);
 assert.equal(ui.clamp(Number.NaN, 0, 1), 0);
@@ -34,6 +40,32 @@ assert.doesNotMatch(escapedMarkup, /<script/iu);
 assert.match(ui.bionicMarkup("reader"), /<strong>rea<\/strong>/u);
 assert.doesNotMatch(ui.bionicMarkup("of"), /<strong>/u);
 assert.match(ui.bionicMarkup("e\u0301lan"), /<strong>e\u0301l<\/strong>/u);
+const reconstructed = ui.renderDocumentMarkup(
+  "A comprehensible sentence.",
+  [{
+    start: 2,
+    length: 14,
+    literalText: "compre-\nhensible",
+    reconstructedText: "comprehensible"
+  }],
+  { sentence: { start: 0, length: 26 },
+    word: { start: 2, length: 14 } },
+  true
+);
+assert.match(reconstructed, /class="sentence-highlight"/u);
+assert.match(reconstructed, /class="word-highlight"/u);
+assert.match(reconstructed, /class="reconstructed-word-chip"/u);
+assert.match(reconstructed, /tabindex="0"/u);
+assert.match(reconstructed, /Original OCR fragments: compre-\nhensible/u);
+assert.match(reconstructed, /<strong>comp/u);
+const escapedChip = ui.renderDocumentMarkup("word", [{
+  start: 0,
+  length: 4,
+  literalText: "<script>",
+  reconstructedText: "word"
+}]);
+assert.doesNotMatch(escapedChip, /title="<script>/u);
+assert.match(escapedChip, /&lt;script&gt;/u);
 assert.equal(ui.validateProfile({
   ...ui.DEFAULT_PROFILE,
   fontSizePt: 99,

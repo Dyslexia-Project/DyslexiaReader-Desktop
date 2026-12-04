@@ -433,6 +433,9 @@ ReadingDocument ParagraphRebuilder::rebuild(const OcrResult& ocr) {
                 ends_with_hyphen_wrap(document.text, token.text);
 
             if (joinHyphenWrap) {
+                std::u16string literalFragment =
+                    document.text.substr(document.words.back().text.start,
+                                         document.words.back().text.length);
                 document.text.pop_back();
                 auto& prevWord = document.words.back();
                 document.text += token.text;
@@ -440,6 +443,28 @@ ReadingDocument ParagraphRebuilder::rebuild(const OcrResult& ocr) {
                     document.text.size() - prevWord.text.start);
                 prevWord.sourceBounds =
                     union_bounds(prevWord.sourceBounds, token.bounds);
+                const auto existing = std::find_if(
+                    document.reconstructedWords.rbegin(),
+                    document.reconstructedWords.rend(),
+                    [&prevWord](const ReconstructedWord& word) {
+                        return word.text.start == prevWord.text.start;
+                    });
+                if (existing == document.reconstructedWords.rend()) {
+                    literalFragment.push_back(u'\n');
+                    literalFragment += token.text;
+                    document.reconstructedWords.push_back(
+                        {prevWord.text, std::move(literalFragment),
+                         document.text.substr(prevWord.text.start,
+                                              prevWord.text.length),
+                         1.0F, WordCorrectionKind::None});
+                } else {
+                    existing->text = prevWord.text;
+                    existing->literalText.push_back(u'\n');
+                    existing->literalText += token.text;
+                    existing->reconstructedText =
+                        document.text.substr(prevWord.text.start,
+                                             prevWord.text.length);
+                }
             } else {
                 if (!document.text.empty() && !newParagraph &&
                     document.text.back() != u'\n') {

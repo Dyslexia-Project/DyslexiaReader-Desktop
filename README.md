@@ -53,17 +53,20 @@ Install the build and runtime dependencies for your distribution:
 ```sh
 # Arch Linux
 sudo pacman -S --needed base-devel cmake pkgconf curl gtk3 webkit2gtk-4.1 \
-  tesseract leptonica libspeechd speech-dispatcher grim slurp nlohmann-json
+  tesseract leptonica libspeechd speech-dispatcher espeak-ng grim slurp \
+  nlohmann-json
 
 # Ubuntu 24.04 or newer
 sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev \
-  nlohmann-json3-dev libgtk-3-dev libwebkit2gtk-4.1-dev tesseract-ocr \
-  libtesseract-dev libleptonica-dev libspeechd-dev speech-dispatcher grim slurp
+  nlohmann-json3-dev libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+  tesseract-ocr libtesseract-dev libleptonica-dev libspeechd-dev \
+  speech-dispatcher libespeak-ng-dev espeak-ng grim slurp
 
 # Fedora
 sudo dnf install gcc-c++ cmake pkgconf-pkg-config libcurl-devel \
-  nlohmann-json-devel gtk3-devel webkit2gtk4.1-devel tesseract-devel \
-  leptonica-devel speech-dispatcher-devel grim slurp
+  nlohmann-json-devel glib2-devel gtk3-devel webkit2gtk4.1-devel \
+  tesseract-devel leptonica-devel speech-dispatcher-devel espeak-ng-devel \
+  espeak-ng grim slurp
 ```
 
 Configure, build, and run tests:
@@ -76,18 +79,42 @@ ctest --test-dir build --output-on-failure
 ./build/dyslexia_reader_app
 ```
 
-The reader accepts `--capture` to capture a Wayland selection at startup, or
-`--file IMAGE_PATH` to OCR an existing image before opening the window. Screen
-selection requires the `grim` and `slurp` commands and a Wayland session; an
-X11 capture adapter is not implemented. Offline speech requires a running
-Speech Dispatcher service and at least one configured synthesis voice. The
-Linux Speech Dispatcher adapter does not provide word or sentence timing, so
-the UI does not simulate synchronized highlighting.
+The reader accepts `--capture` to capture a selection at startup, or
+`--file IMAGE_PATH` to OCR an existing image before opening the window. On
+Wayland, capture tries `grim` and `slurp`, then Spectacle, GNOME Screenshot,
+and the XDG Desktop Portal. On X11 it tries `maim -s`, Spectacle, GNOME
+Screenshot, and the portal. The optional fallback commands are only needed if
+the preferred tools are unavailable. Capture processes are started directly
+without a shell, and temporary image files are private and removed after
+decoding.
+
+Offline speech prefers Speech Dispatcher and automatically falls back to
+eSpeak NG when its daemon or adapter is unavailable. The eSpeak NG adapter
+supports English and Romanian voices and reports timing only when it receives
+real engine events. Speech Dispatcher does not report word or sentence timing,
+so synchronized highlighting is disabled for that backend. eSpeak pause
+cancels the current utterance and resumes at its latest word boundary rather
+than preserving a partial word.
+
+Use the file chooser for offline image OCR or for an explicitly confirmed
+cloud extraction request. PDFs, DOCX files, plain text, and handwriting images
+are sent only after the upload confirmation, and require
+`DYSLEXIA_PLATFORM_API_BASE_URL`; an optional bearer token can be supplied
+through `DYSLEXIA_PLATFORM_API_TOKEN`. Reading profiles and separate app
+settings are saved under
+`$XDG_CONFIG_HOME/dyslexia-reader/` or `$HOME/.config/dyslexia-reader/`.
+
+If WebKitGTK opens a blank window under Wayland, try:
+
+```sh
+WEBKIT_DISABLE_DMABUF_RENDERER=1 ./build/dyslexia_reader_app
+```
 
 If WebKitGTK 4.1 or GTK 3 development files are missing, CMake warns and skips
-the `dyslexia_reader_app` target while keeping the core, adapters, and smoke
-tests buildable. Set `-DDYSLEXIA_BUILD_LINUX_APP=OFF` to skip the shell
-explicitly. When the application target is enabled and system dependencies
+the `dyslexia_reader_app` target while keeping the portable common layer
+buildable. Set `-DDYSLEXIA_BUILD_LINUX_APP=OFF` to skip the Linux adapters and
+shell; combine it with `-DDYSLEXIA_ENABLE_TESSERACT=OFF` to build without OCR
+dependencies. When the application target is enabled and system dependencies
 are present, CMake fetches the pinned WebView source into the build directory.
 The first Tesseract-enabled configure may also download the `eng` and `ron`
 language models; OCR and reading at runtime are local.

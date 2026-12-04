@@ -18,16 +18,24 @@
     <div class="toolbar-actions">
       <button id="capture-button" type="button">Capture text</button>
       <label class="path-control">
-        <span class="visually-hidden">Image file path</span>
-        <input id="image-path" type="text" autocomplete="off"
-               placeholder="Image path">
+        <span class="visually-hidden">Reading file path</span>
+        <input id="file-path" type="text" autocomplete="off"
+               placeholder="Image or document path">
       </label>
-      <button id="open-image-button" type="button">Open image</button>
+      <button id="choose-file-button" type="button">Choose file</button>
+      <button id="open-image-button" type="button">Open image offline</button>
+      <button id="cloud-extract-button" type="button">
+        Cloud extract…
+      </button>
       <button id="focus-button" type="button" aria-pressed="false">
         Focus mode
       </button>
     </div>
   </header>
+  <p class="privacy-notice">
+    Images can be read locally. Cloud extraction sends the selected document
+    only after you confirm the upload.
+  </p>
 
   <main class="workspace">
     <aside class="settings" aria-label="Reading settings">
@@ -132,7 +140,7 @@
       </div>
       <div class="reader-footer">
         <span id="speech-status">Speech is not playing</span>
-        <span id="sync-status">Word timing is unavailable for the current offline voice.</span>
+        <span id="sync-status">Highlighting follows actual provider timing marks when available.</span>
       </div>
     </section>
   </main>

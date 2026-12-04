@@ -1,7 +1,10 @@
 #include "dyslexia_reader/common/bridge_router.hpp"
+#include "dyslexia_reader/common/cloud_clients.hpp"
+#include "dyslexia_reader/common/http.hpp"
 #include "dyslexia_reader/common/profile_store.hpp"
 #include "dyslexia_reader/common/utf.hpp"
 #include "dyslexia_reader/domain.hpp"
+#include "dyslexia_reader/linux/profile_store.hpp"
 #include "dyslexia_reader/linux/speech_dispatcher_engine.hpp"
 #include "dyslexia_reader/ocr_service.hpp"
 
@@ -10,10 +13,15 @@
 #include <webview/webview.h>
 
 #include <atomic>
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fcntl.h>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -24,6 +32,9 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -31,10 +42,17 @@ using Json = nlohmann::json;
 using dyslexia_reader::PlaybackState;
 using dyslexia_reader::ReaderError;
 using dyslexia_reader::ReaderErrorCode;
+using dyslexia_reader::ReadingDocument;
 using dyslexia_reader::ReadingProfile;
 using dyslexia_reader::common::BridgeRouter;
-using dyslexia_reader::common::JsonReadingProfileStore;
-using dyslexia_reader::linux_platform::SpeechDispatcherSpeechEngine;
+using dyslexia_reader::common::DocumentExtractionClient;
+using dyslexia_reader::common::DocumentExtractionRequest;
+using dyslexia_reader::common::CurlHttpTransport;
+using dyslexia_reader::ApplicationSettings;
+using dyslexia_reader::ReaderMode;
+using dyslexia_reader::linux_platform::XdgProfileStore;
+using dyslexia_reader::linux_platform::XdgSettingsStore;
+using dyslexia_reader::linux_platform::LinuxSpeechEngine;
 
 [[noreturn]] void invalid_profile(const std::string& message) {
     throw ReaderError(ReaderErrorCode::InvalidProfile, message);
@@ -175,6 +193,105 @@ Json profile_json(const ReadingProfile& profile) {
                profile.aids.bimodalHighlighting}}}};
 }
 
+Json document_json(const ReadingDocument& document) {
+    Json reconstructedWords = Json::array();
+    for (const auto& word : document.reconstructedWords) {
+        reconstructedWords.push_back(
+            {{"start", word.text.start},
+              {"length", word.text.length},
+              {"literalText",
+               dyslexia_reader::common::utf16_to_utf8(word.literalText)},
+              {"reconstructedText",
+               dyslexia_reader::common::utf16_to_utf8(
+                   word.reconstructedText)}});
+    }
+    return {{"text",
+              dyslexia_reader::common::utf16_to_utf8(document.text)},
+            {"reconstructedWords", std::move(reconstructedWords)}};
+}
+
+Json range_json(const std::optional<dyslexia_reader::TextRange>& range) {
+    if (!range) {
+        return nullptr;
+    }
+    return {{"start", range->start}, {"length", range->length}};
+}
+
+constexpr std::size_t kMaxDocumentBytes = 20U * 1024U * 1024U;
+
+std::string mime_type_for_path(const std::filesystem::path& path) {
+    std::string extension = path.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char ch) {
+                       return static_cast<char>(std::tolower(ch));
+                   });
+    if (extension == ".pdf") return "application/pdf";
+    if (extension == ".docx") {
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    }
+    if (extension == ".txt") return "text/plain";
+    if (extension == ".png") return "image/png";
+    if (extension == ".jpg" || extension == ".jpeg") return "image/jpeg";
+    if (extension == ".tif" || extension == ".tiff") return "image/tiff";
+    if (extension == ".bmp") return "image/bmp";
+    if (extension == ".webp") return "image/webp";
+    throw std::invalid_argument("Unsupported file type");
+}
+
+bool is_image_mime_type(const std::string& mimeType) {
+    return mimeType.rfind("image/", 0) == 0;
+}
+
+std::vector<std::uint8_t> read_file_bytes(const std::filesystem::path& path) {
+    const int descriptor =
+        ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (descriptor < 0) {
+        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                          "Could not open document: " +
+                              std::string(std::strerror(errno)));
+    }
+    struct stat status {};
+    if (::fstat(descriptor, &status) != 0) {
+        const int error = errno;
+        (void)::close(descriptor);
+        throw ReaderError(
+            ReaderErrorCode::NetworkFailed,
+            "Could not inspect document: " + std::string(std::strerror(error)));
+    }
+    if (!S_ISREG(status.st_mode) || status.st_size <= 0 ||
+        static_cast<std::uint64_t>(status.st_size) > kMaxDocumentBytes) {
+        (void)::close(descriptor);
+        throw ReaderError(
+            ReaderErrorCode::NetworkFailed,
+            "Document must be a regular file no larger than 20 MiB");
+    }
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(status.st_size));
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const ssize_t count =
+            ::read(descriptor, bytes.data() + offset, bytes.size() - offset);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            const int error = errno;
+            (void)::close(descriptor);
+            throw ReaderError(
+                ReaderErrorCode::NetworkFailed,
+                error == 0 ? "Document changed while it was being read"
+                           : "Could not read document: " +
+                                 std::string(std::strerror(error)));
+        }
+        offset += static_cast<std::size_t>(count);
+    }
+    if (::close(descriptor) != 0) {
+        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                          "Could not close document: " +
+                              std::string(std::strerror(errno)));
+    }
+    return bytes;
+}
+
 const char* playback_state_name(PlaybackState state) {
     switch (state) {
     case PlaybackState::Idle:
@@ -207,13 +324,18 @@ struct DeferredBridgeResponse {
 void deliver_bridge_response(webview_t webview, void* argument);
 
 struct AppHost {
-    std::string initialText;
     std::string initialMessage;
-    JsonReadingProfileStore profileStore;
+    ReadingDocument document;
+    XdgProfileStore profileStore;
+    XdgSettingsStore settingsStore;
     ReadingProfile profile;
+    ApplicationSettings settings;
     std::mutex stateMutex;
     std::atomic<PlaybackState> playbackState{PlaybackState::Idle};
-    SpeechDispatcherSpeechEngine speech;
+    std::mutex highlightsMutex;
+    std::optional<dyslexia_reader::TextRange> activeSentence;
+    std::optional<dyslexia_reader::TextRange> activeWord;
+    LinuxSpeechEngine speech;
     BridgeRouter router;
     webview_t webview = nullptr;
     std::mutex asyncMutex;
@@ -224,6 +346,15 @@ struct AppHost {
     bool closing = false;
 
     ~AppHost() { finish_workers(); }
+
+    Json replace_document(ReadingDocument nextDocument) {
+        Json response = document_json(nextDocument);
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            document = std::move(nextDocument);
+        }
+        return response;
+    }
 
     void submit_deferred(std::string id, std::string request) {
         std::lock_guard<std::mutex> lock(asyncMutex);
@@ -276,21 +407,19 @@ struct AppHost {
                 throw std::invalid_argument("State request payload must be empty");
             }
             std::lock_guard<std::mutex> lock(stateMutex);
-            return Json{{"text", initialText},
-                        {"message", initialMessage},
-                        {"profile", profile_json(profile)}};
+            auto state = document_json(document);
+            state["message"] = initialMessage;
+            state["mode"] =
+                settings.mode == ReaderMode::Focus ? "focus" : "floating";
+            state["profile"] = profile_json(profile);
+            return state;
         });
         router.register_command("reader-capture", [this](const Json& payload) {
             if (!payload.empty()) {
                 throw std::invalid_argument("Capture payload must be empty");
             }
             DyslexiaReader::OcrService service;
-            auto text = service.captureAndRecognizeText();
-            {
-                std::lock_guard<std::mutex> lock(stateMutex);
-                initialText = text;
-            }
-            return Json{{"text", std::move(text)}};
+            return replace_document(service.captureAndRecognizeDocument());
         });
         router.register_command("reader-open-image",
                                 [this](const Json& payload) {
@@ -299,16 +428,100 @@ struct AppHost {
                 throw std::invalid_argument("Image path cannot be empty");
             }
             DyslexiaReader::OcrService service;
-            auto text = service.recognizeTextFromImage(path);
-            if (text.empty()) {
+            auto nextDocument = service.recognizeDocumentFromImage(path);
+            if (nextDocument.text.empty()) {
                 throw ReaderError(ReaderErrorCode::OcrFailed,
                                   "No readable text was found in the image");
             }
-            {
-                std::lock_guard<std::mutex> lock(stateMutex);
-                initialText = text;
+            return replace_document(std::move(nextDocument));
+        });
+        router.register_command("reader-open-file",
+                                [this](const Json& payload) {
+            const auto pathText = required_string(payload, "path", 4096);
+            const auto mode = required_string(payload, "mode", 32);
+            if (pathText.empty()) {
+                throw std::invalid_argument("File path cannot be empty");
             }
-            return Json{{"text", std::move(text)}};
+            const std::filesystem::path path(pathText);
+            const auto mimeType = mime_type_for_path(path);
+            if (mode == "offline-image") {
+                if (!is_image_mime_type(mimeType)) {
+                    throw std::invalid_argument(
+                        "Offline OCR accepts image files only");
+                }
+                DyslexiaReader::OcrService service;
+                auto nextDocument = service.recognizeDocumentFromImage(pathText);
+                if (nextDocument.text.empty()) {
+                    throw ReaderError(ReaderErrorCode::OcrFailed,
+                                      "No readable text was found in the image");
+                }
+                return replace_document(std::move(nextDocument));
+            }
+            if (mode != "cloud") {
+                throw std::invalid_argument("Unsupported file open mode");
+            }
+            const auto& confirmed = payload.at("confirmed");
+            if (!confirmed.is_boolean() || !confirmed.get<bool>()) {
+                throw std::invalid_argument(
+                    "Cloud extraction requires explicit user confirmation");
+            }
+            const char* baseUrl =
+                std::getenv("DYSLEXIA_PLATFORM_API_BASE_URL");
+            if (baseUrl == nullptr || baseUrl[0] == '\0') {
+                throw ReaderError(
+                    ReaderErrorCode::NetworkFailed,
+                    "Set DYSLEXIA_PLATFORM_API_BASE_URL to configure cloud extraction");
+            }
+            CurlHttpTransport transport;
+            const auto tokenProvider = [] {
+                const char* token = std::getenv("DYSLEXIA_PLATFORM_API_TOKEN");
+                return token != nullptr ? std::string(token) : std::string{};
+            };
+            DocumentExtractionClient client(transport, baseUrl, tokenProvider);
+            DocumentExtractionRequest request;
+            request.fileName = path.filename().string();
+            request.mimeType = mimeType;
+            request.language = "bilingual-en-ro";
+            request.bytes = read_file_bytes(path);
+            const auto extracted = client.extract(request);
+            ReadingDocument nextDocument;
+            nextDocument.text =
+                dyslexia_reader::common::utf8_to_utf16(
+                    extracted.reconstructedText);
+            nextDocument.reconstructedWords = extracted.reconstructedWords;
+            if (nextDocument.text.empty()) {
+                throw ReaderError(ReaderErrorCode::OcrFailed,
+                                  "Cloud extraction returned no readable text");
+            }
+            return replace_document(std::move(nextDocument));
+        });
+        router.register_command("reader-choose-file",
+                                [this](const Json& payload) {
+            if (!payload.empty()) {
+                throw std::invalid_argument(
+                    "File chooser request payload must be empty");
+            }
+            auto* parent = GTK_WINDOW(webview_get_window(webview));
+            GtkFileChooserNative* chooser = gtk_file_chooser_native_new(
+                "Open a reading document", parent, GTK_FILE_CHOOSER_ACTION_OPEN,
+                "_Open", "_Cancel");
+            if (chooser == nullptr) {
+                throw ReaderError(ReaderErrorCode::OcrFailed,
+                                  "Could not create the file chooser");
+            }
+            const int result =
+                gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser));
+            std::string selectedPath;
+            if (result == GTK_RESPONSE_ACCEPT) {
+                char* filename =
+                    gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
+                if (filename != nullptr) {
+                    selectedPath = filename;
+                    g_free(filename);
+                }
+            }
+            g_object_unref(chooser);
+            return Json{{"path", std::move(selectedPath)}};
         });
         router.register_command("reader-save-profile",
                                 [this](const Json& payload) {
@@ -322,6 +535,18 @@ struct AppHost {
             const auto& enabled = payload.at("enabled");
             if (!enabled.is_boolean()) {
                 throw std::invalid_argument("enabled must be boolean");
+            }
+            ApplicationSettings nextSettings;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                nextSettings = settings;
+            }
+            nextSettings.mode = enabled.get<bool>() ? ReaderMode::Focus
+                                                     : ReaderMode::Floating;
+            settingsStore.save(nextSettings);
+            {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                settings = nextSettings;
             }
             auto* window =
                 GTK_WINDOW(webview_get_window(webview));
@@ -351,8 +576,17 @@ struct AppHost {
             if (!payload.empty()) {
                 throw std::invalid_argument("Speech status payload must be empty");
             }
+            Json sentence;
+            Json word;
+            {
+                std::lock_guard<std::mutex> lock(highlightsMutex);
+                sentence = range_json(activeSentence);
+                word = range_json(activeWord);
+            }
             return Json{{"state",
-                         playback_state_name(playbackState.load())}};
+                         playback_state_name(playbackState.load())},
+                        {"sentence", std::move(sentence)},
+                        {"word", std::move(word)}};
         });
         router.register_command("speech-start", [this](const Json& payload) {
             const auto text = required_string(payload, "text", 1024U * 1024U);
@@ -366,29 +600,46 @@ struct AppHost {
             request.voiceId = voice;
             request.rate = static_cast<float>(rateValue.get<double>());
             playbackState.store(PlaybackState::Loading);
+            {
+                std::lock_guard<std::mutex> lock(highlightsMutex);
+                activeSentence.reset();
+                activeWord.reset();
+            }
             try {
-                speech.start(request, [this](const dyslexia_reader::SpeechEvent& event) {
-                    switch (event.kind) {
-                    case dyslexia_reader::SpeechEventKind::Started:
-                    case dyslexia_reader::SpeechEventKind::Resumed:
-                        playbackState.store(PlaybackState::Playing);
-                        break;
-                    case dyslexia_reader::SpeechEventKind::Paused:
-                        playbackState.store(PlaybackState::Paused);
-                        break;
-                    case dyslexia_reader::SpeechEventKind::Stopped:
-                        playbackState.store(PlaybackState::Stopped);
-                        break;
-                    case dyslexia_reader::SpeechEventKind::Completed:
-                        playbackState.store(PlaybackState::Completed);
-                        break;
-                    case dyslexia_reader::SpeechEventKind::Failed:
-                        playbackState.store(PlaybackState::Failed);
-                        break;
-                    case dyslexia_reader::SpeechEventKind::MarkReached:
-                        break;
-                    }
-                });
+                speech.start(
+                    request,
+                    [this](const dyslexia_reader::SpeechEvent& event) {
+                        switch (event.kind) {
+                        case dyslexia_reader::SpeechEventKind::Started:
+                        case dyslexia_reader::SpeechEventKind::Resumed:
+                            playbackState.store(PlaybackState::Playing);
+                            break;
+                        case dyslexia_reader::SpeechEventKind::Paused:
+                            playbackState.store(PlaybackState::Paused);
+                            break;
+                        case dyslexia_reader::SpeechEventKind::Stopped:
+                            playbackState.store(PlaybackState::Stopped);
+                            break;
+                        case dyslexia_reader::SpeechEventKind::Completed:
+                            playbackState.store(PlaybackState::Completed);
+                            break;
+                        case dyslexia_reader::SpeechEventKind::Failed:
+                            playbackState.store(PlaybackState::Failed);
+                            break;
+                        case dyslexia_reader::SpeechEventKind::MarkReached:
+                            if (event.mark) {
+                                std::lock_guard<std::mutex> lock(
+                                    highlightsMutex);
+                                if (event.mark->kind ==
+                                    dyslexia_reader::SpeechMarkKind::Sentence) {
+                                    activeSentence = event.mark->text;
+                                } else {
+                                    activeWord = event.mark->text;
+                                }
+                            }
+                            break;
+                        }
+                    });
             } catch (...) {
                 playbackState.store(PlaybackState::Failed);
                 throw;
@@ -462,7 +713,8 @@ void bridge_callback(const char* id, const char* request, void* argument) {
             {"command", arguments.at(0)},
             {"payload", arguments.at(1)}};
         const auto command = arguments.at(0).get<std::string>();
-        if (command == "reader-capture" || command == "reader-open-image") {
+        if (command == "reader-capture" || command == "reader-open-image" ||
+            command == "reader-open-file") {
             host.submit_deferred(id, bridgeRequest.dump());
             return;
         }
@@ -511,8 +763,8 @@ void print_usage(const char* executable) {
                  "  --help          Show this help\n";
 }
 
-std::optional<std::string> startup_text(int argc, char* argv[],
-                                        std::string& message) {
+std::optional<ReadingDocument> startup_document(int argc, char* argv[],
+                                                std::string& message) {
     bool capture = false;
     std::optional<std::string> imagePath;
     for (int index = 1; index < argc; ++index) {
@@ -543,14 +795,14 @@ std::optional<std::string> startup_text(int argc, char* argv[],
 
     DyslexiaReader::OcrService service;
     try {
-        const auto text = capture ? service.captureAndRecognizeText()
-                                  : service.recognizeTextFromImage(*imagePath);
-        if (text.empty()) {
+        auto document = capture ? service.captureAndRecognizeDocument()
+                                : service.recognizeDocumentFromImage(*imagePath);
+        if (document.text.empty()) {
             message = capture ? "Capture was canceled or contained no text."
                               : "No readable text was found in the image.";
             return std::nullopt;
         }
-        return text;
+        return document;
     } catch (const std::exception& exception) {
         message = exception.what();
         return std::nullopt;
@@ -559,8 +811,11 @@ std::optional<std::string> startup_text(int argc, char* argv[],
 
 int run_app(int argc, char* argv[]) {
     AppHost host;
-    host.initialText = startup_text(argc, argv, host.initialMessage)
-                           .value_or(std::string{});
+    const auto initialDocument =
+        startup_document(argc, argv, host.initialMessage);
+    if (initialDocument) {
+        host.document = *initialDocument;
+    }
     try {
         const auto savedProfile = host.profileStore.load();
         if (savedProfile) {
@@ -572,6 +827,19 @@ int run_app(int argc, char* argv[]) {
         }
         host.initialMessage +=
             std::string("Saved profile unavailable; using defaults. ") +
+            exception.what();
+    }
+    try {
+        const auto savedSettings = host.settingsStore.load();
+        if (savedSettings) {
+            host.settings = *savedSettings;
+        }
+    } catch (const std::exception& exception) {
+        if (!host.initialMessage.empty()) {
+            host.initialMessage += " ";
+        }
+        host.initialMessage +=
+            std::string("Saved settings unavailable; using defaults. ") +
             exception.what();
     }
     host.register_commands();
@@ -602,9 +870,14 @@ int run_app(int argc, char* argv[]) {
     try {
         check_webview(webview_set_title(host.webview, "Dyslexia Reader"),
                       "Setting the reader title");
-        check_webview(webview_set_size(host.webview, 800, 500,
-                                       WEBVIEW_HINT_NONE),
-                      "Sizing the reader window");
+        gtk_window_set_default_size(
+            GTK_WINDOW(webview_get_window(host.webview)),
+            static_cast<int>(host.settings.windowWidth),
+            static_cast<int>(host.settings.windowHeight));
+        if (host.settings.mode == ReaderMode::Focus) {
+            gtk_window_fullscreen(
+                GTK_WINDOW(webview_get_window(host.webview)));
+        }
         check_webview(
             webview_bind(host.webview, "readerBridge", bridge_callback, &host),
             "Registering the native reader bridge");
