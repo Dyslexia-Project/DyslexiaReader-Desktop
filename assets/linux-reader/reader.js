@@ -19,6 +19,9 @@
 
   const FONTS = new Set(["Lexend", "Atkinson Hyperlegible", "OpenDyslexic"]);
   const THEMES = new Set(["warm-cream", "sepia", "dark-high-contrast"]);
+  const graphemeSegmenter = typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
   const COMMANDS = Object.freeze({
     state: "reader-get-state",
     capture: "reader-capture",
@@ -57,12 +60,19 @@
       if (!token || /^\s+$/u.test(token)) {
         return escapeHtml(token);
       }
-      const prefix = token.match(/^[\p{L}\p{N}]+/u)?.[0] ?? "";
-      if (prefix.length < 2) {
+      const word = token.match(/^([^\p{L}\p{M}]*)([\p{L}\p{M}]+)(.*)$/u);
+      if (!word || graphemeSegmenter === null) {
         return escapeHtml(token);
       }
-      const emphasisLength = Math.max(1, Math.ceil(prefix.length * 0.4));
-      return `<span><strong>${escapeHtml(prefix.slice(0, emphasisLength))}</strong>${escapeHtml(token.slice(emphasisLength))}</span>`;
+      const graphemes = [...graphemeSegmenter.segment(word[2])];
+      if (graphemes.length < 3) {
+        return escapeHtml(token);
+      }
+      const emphasisLength = Math.ceil(graphemes.length * 0.4);
+      const emphasis = graphemes.slice(0, emphasisLength)
+        .map((grapheme) => grapheme.segment).join("");
+      const remainder = word[2].slice(emphasis.length) + word[3];
+      return `<span>${escapeHtml(word[1])}<strong>${escapeHtml(emphasis)}</strong>${escapeHtml(remainder)}</span>`;
     }).join("");
   }
 

@@ -27,8 +27,13 @@ assert.match(css, /min-height: 44px/u);
 
 assert.equal(ui.clamp(80, 14, 48), 48);
 assert.equal(ui.clamp(Number.NaN, 0, 1), 0);
-assert.match(ui.bionicMarkup("<script>"), /&lt;script&gt;/u);
+const escapedMarkup = ui.bionicMarkup("<script>");
+assert.match(escapedMarkup, /&lt;/u);
+assert.match(escapedMarkup, /&gt;/u);
+assert.doesNotMatch(escapedMarkup, /<script/iu);
 assert.match(ui.bionicMarkup("reader"), /<strong>rea<\/strong>/u);
+assert.doesNotMatch(ui.bionicMarkup("of"), /<strong>/u);
+assert.match(ui.bionicMarkup("e\u0301lan"), /<strong>e\u0301l<\/strong>/u);
 assert.equal(ui.validateProfile({
   ...ui.DEFAULT_PROFILE,
   fontSizePt: 99,
