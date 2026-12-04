@@ -28,6 +28,9 @@ else()
     set(_dyslexia_linux_app_default OFF)
 endif()
 option(DYSLEXIA_BUILD_LINUX_APP "Build the Linux WebKitGTK reader shell" ${_dyslexia_linux_app_default})
+if(DYSLEXIA_BUILD_LINUX_APP AND NOT DYSLEXIA_BUILD_COMMON)
+    message(FATAL_ERROR "DYSLEXIA_BUILD_LINUX_APP requires DYSLEXIA_BUILD_COMMON=ON.")
+endif()
 
 if(DYSLEXIA_BUILD_COMMON)
     find_package(CURL REQUIRED)
@@ -72,20 +75,26 @@ if(DYSLEXIA_BUILD_COMMON)
     )
 endif()
 
-if(UNIX AND NOT APPLE)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(SPEECH_DISPATCHER QUIET IMPORTED_TARGET speech-dispatcher)
-    endif()
+if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
+    pkg_check_modules(SPEECH_DISPATCHER QUIET IMPORTED_TARGET speech-dispatcher)
+    pkg_check_modules(ESPEAK_NG REQUIRED IMPORTED_TARGET espeak-ng)
 
     add_library(dyslexia_reader_linux
         src/linux/process.cpp
+        src/linux/profile_store.cpp
         src/linux/screen_capturer.cpp
+        src/linux/espeak_ng_engine.cpp
         src/linux/speech_dispatcher_engine.cpp
     )
     target_include_directories(dyslexia_reader_linux PUBLIC include)
     target_compile_features(dyslexia_reader_linux PUBLIC cxx_std_17)
-    target_link_libraries(dyslexia_reader_linux PUBLIC dyslexia_reader_common Threads::Threads)
+    target_link_libraries(dyslexia_reader_linux
+        PUBLIC dyslexia_reader_common Threads::Threads PkgConfig::GIO
+        PRIVATE PkgConfig::ESPEAK_NG
+    )
+    target_compile_definitions(dyslexia_reader_linux PRIVATE DYSLEXIA_HAS_ESPEAK_NG=1)
     target_compile_options(dyslexia_reader_linux PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
     )
@@ -241,8 +250,10 @@ if(WIN32)
     set(OCR_SRC src/windows/ocr_service.cpp)
 elseif(APPLE)
     set(OCR_SRC src/mac/ocr_service.cpp)
-else()
+elseif(DYSLEXIA_BUILD_LINUX_APP)
     set(OCR_SRC src/linux/ocr_service.cpp)
+else()
+    set(OCR_SRC "")
 endif()
 if(DYSLEXIA_ENABLE_TESSERACT)
     list(APPEND OCR_SRC src/tesseract_ocr.cpp)
@@ -262,13 +273,17 @@ if(DYSLEXIA_OCR_LINK_DIRS)
 endif()
 target_compile_features(dyslexia_reader_ocr PUBLIC cxx_std_17)
 target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_core)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
     target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_linux)
 endif()
 
 if(DYSLEXIA_ENABLE_TESSERACT)
     target_link_libraries(dyslexia_reader_ocr PRIVATE ${DYSLEXIA_TESSERACT_TARGET} ${DYSLEXIA_LEPTONICA_TARGET})
     target_compile_definitions(dyslexia_reader_ocr PUBLIC DYSLEXIA_HAS_TESSERACT=1)
+    if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+        target_link_libraries(dyslexia_reader_linux PUBLIC ${DYSLEXIA_LEPTONICA_TARGET})
+        target_compile_definitions(dyslexia_reader_linux PRIVATE DYSLEXIA_HAS_LEPTONICA=1)
+    endif()
 endif()
 
 if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)

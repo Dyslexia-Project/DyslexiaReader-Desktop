@@ -232,7 +232,10 @@ ProcessResult PosixProcessRunner::run(
     ::posix_spawnattr_destroy(&attributes);
     destroyActions();
     if (spawnError != 0) {
-        process_error("Starting subprocess", spawnError);
+        ProcessResult result;
+        result.spawnError = spawnError;
+        result.standardError = std::strerror(spawnError);
+        return result;
     }
     ChildProcess childProcess(child);
 

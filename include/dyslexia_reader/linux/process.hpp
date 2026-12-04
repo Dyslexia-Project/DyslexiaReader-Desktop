@@ -13,6 +13,7 @@ struct ProcessResult {
     bool timedOut = false;
     std::vector<std::uint8_t> standardOutput;
     std::string standardError;
+    int spawnError = 0;
 };
 
 class IProcessRunner {
