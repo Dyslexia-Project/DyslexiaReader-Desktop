@@ -557,6 +557,7 @@
     });
 
     const updateSpeechState = async () => {
+      let nextUpdateDelay = 500;
       try {
         const state = await bridge(COMMANDS.speechStatus);
         activeHighlights = speechCapabilities.wordTiming &&
@@ -565,6 +566,9 @@
           : { sentence: null, word: null };
         renderContent();
         const active = state.state === "playing" || state.state === "paused";
+        if (state.state === "playing") {
+          nextUpdateDelay = 100;
+        }
         byId("pause-button").disabled = state.state !== "playing";
         byId("resume-button").disabled = state.state !== "paused";
         byId("stop-button").disabled = !active;
@@ -572,8 +576,8 @@
       } catch (error) {
         speechStatus.textContent = error.message;
       }
+      window.setTimeout(updateSpeechState, nextUpdateDelay);
     };
-    window.setInterval(updateSpeechState, 800);
     updateSpeechState();
     updateEmptyState();
   }
