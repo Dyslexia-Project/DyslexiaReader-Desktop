@@ -72,6 +72,40 @@ if(DYSLEXIA_BUILD_COMMON)
     )
 endif()
 
+if(UNIX AND NOT APPLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(SPEECH_DISPATCHER QUIET IMPORTED_TARGET speech-dispatcher)
+    endif()
+
+    add_library(dyslexia_reader_linux
+        src/linux/process.cpp
+        src/linux/screen_capturer.cpp
+        src/linux/speech_dispatcher_engine.cpp
+    )
+    target_include_directories(dyslexia_reader_linux PUBLIC include)
+    target_compile_features(dyslexia_reader_linux PUBLIC cxx_std_17)
+    target_link_libraries(dyslexia_reader_linux PUBLIC dyslexia_reader_common Threads::Threads)
+    target_compile_options(dyslexia_reader_linux PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+    if(TARGET PkgConfig::SPEECH_DISPATCHER)
+        target_link_libraries(dyslexia_reader_linux PRIVATE PkgConfig::SPEECH_DISPATCHER)
+        target_compile_definitions(dyslexia_reader_linux PRIVATE DYSLEXIA_HAS_SPEECH_DISPATCHER=1)
+    else()
+        message(WARNING "Speech Dispatcher development files are missing; Linux speech adapter will report unavailable.")
+    endif()
+
+    add_executable(linux_platform_smoke tests/linux_platform_smoke.cpp)
+    target_compile_features(linux_platform_smoke PRIVATE cxx_std_17)
+    target_link_libraries(linux_platform_smoke PRIVATE dyslexia_reader_linux)
+    target_compile_options(linux_platform_smoke PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+    enable_testing()
+    add_test(NAME linux_platform_smoke COMMAND linux_platform_smoke)
+endif()
+
 option(DYSLEXIA_ENABLE_TESSERACT "Enable Tesseract OCR integration" ON)
 
 # ==============================================================================
@@ -196,8 +230,10 @@ target_compile_features(dyslexia_reader_core PUBLIC cxx_std_17)
 
 if(WIN32)
     set(OCR_SRC src/windows/ocr_service.cpp)
-else()
+elseif(APPLE)
     set(OCR_SRC src/mac/ocr_service.cpp)
+else()
+    set(OCR_SRC src/linux/ocr_service.cpp)
 endif()
 if(DYSLEXIA_ENABLE_TESSERACT)
     list(APPEND OCR_SRC src/tesseract_ocr.cpp)
@@ -217,6 +253,9 @@ if(DYSLEXIA_OCR_LINK_DIRS)
 endif()
 target_compile_features(dyslexia_reader_ocr PUBLIC cxx_std_17)
 target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_core)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_linux)
+endif()
 
 if(DYSLEXIA_ENABLE_TESSERACT)
     target_link_libraries(dyslexia_reader_ocr PRIVATE ${DYSLEXIA_TESSERACT_TARGET} ${DYSLEXIA_LEPTONICA_TARGET})
