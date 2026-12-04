@@ -250,6 +250,10 @@ endif()
 add_executable(paragraph_rebuilder_smoke tests/paragraph_rebuilder_smoke.cpp)
 target_link_libraries(paragraph_rebuilder_smoke PRIVATE dyslexia_reader_ocr)
 target_include_directories(paragraph_rebuilder_smoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(DYSLEXIA_ENABLE_TESSERACT)
+    target_include_directories(paragraph_rebuilder_smoke PRIVATE ${DYSLEXIA_OCR_INCLUDE_DIRS})
+    target_link_libraries(paragraph_rebuilder_smoke PRIVATE ${DYSLEXIA_LEPTONICA_TARGET})
+endif()
 add_test(NAME paragraph_rebuilder_smoke COMMAND paragraph_rebuilder_smoke)
 
 # ==============================================================================
