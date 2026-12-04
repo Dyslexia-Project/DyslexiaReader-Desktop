@@ -4,7 +4,7 @@ A free, native desktop reading assistant that turns text captured from the scree
 
 **Repository:** [DyslexiaApp](https://github.com/Dyslexia-Project/DyslexiaApp). The dashboard and backend are maintained in [DyslexiaPlatform](https://github.com/Dyslexia-Project/DyslexiaPlatform).
 
-**Status:** the C++ reader scaffold, bundled fonts, live typography/theme controls, visual reading aids, offline Windows speech controls, bimodal playback highlighting, and a provisional cloud speech client/cache are implemented. The Windows-specific targets still require validation with the Windows SDK.
+**Status:** the C++ reader scaffold, bundled fonts, live typography/theme controls, visual reading aids, offline Windows speech controls, bimodal playback highlighting, and a provisional cloud speech client/cache are implemented. An experimental Linux capture/speech adapter and offline WebKitGTK reader shell are also available; the native Linux window target requires WebKitGTK 4.1 development files. The Windows-specific targets still require validation with the Windows SDK.
 
 ## Building the Windows prototype
 
@@ -38,7 +38,59 @@ does not yet implement that endpoint, so server compatibility is unverified.
 The cloud client/cache are not yet wired to a reader-toolbar opt-in or playback
 path; cloud UI integration remains a follow-up.
 
-Windows is the first target. macOS support is planned after the Windows workflow is validated.
+Windows remains the original first target; macOS support is planned after the Windows workflow is validated.
+
+## Linux desktop prototype
+
+The experimental Linux shell uses the pinned `webview` 0.12.0 C++ API with
+GTK 3 and WebKitGTK 4.1. The UI is loaded from local files, uses a restrictive
+Content Security Policy, and sends native commands through the validated
+`BridgeRouter`; it does not connect to a remote web service. Fonts are copied
+from the bundled assets beside the executable.
+
+Install the build and runtime dependencies for your distribution:
+
+```sh
+# Arch Linux
+sudo pacman -S --needed base-devel cmake pkgconf curl gtk3 webkit2gtk-4.1 \
+  tesseract leptonica libspeechd speech-dispatcher grim slurp nlohmann-json
+
+# Ubuntu 24.04 or newer
+sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev \
+  nlohmann-json3-dev libgtk-3-dev libwebkit2gtk-4.1-dev tesseract-ocr \
+  libtesseract-dev libleptonica-dev libspeechd-dev speech-dispatcher grim slurp
+
+# Fedora
+sudo dnf install gcc-c++ cmake pkgconf-pkg-config libcurl-devel \
+  nlohmann-json-devel gtk3-devel webkit2gtk4.1-devel tesseract-devel \
+  leptonica-devel speech-dispatcher-devel grim slurp
+```
+
+Configure, build, and run tests:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DDYSLEXIA_BUILD_LINUX_APP=ON -DDYSLEXIA_ENABLE_TESSERACT=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/dyslexia_reader_app
+```
+
+The reader accepts `--capture` to capture a Wayland selection at startup, or
+`--file IMAGE_PATH` to OCR an existing image before opening the window. Screen
+selection requires the `grim` and `slurp` commands and a Wayland session; an
+X11 capture adapter is not implemented. Offline speech requires a running
+Speech Dispatcher service and at least one configured synthesis voice. The
+Linux Speech Dispatcher adapter does not provide word or sentence timing, so
+the UI does not simulate synchronized highlighting.
+
+If WebKitGTK 4.1 or GTK 3 development files are missing, CMake warns and skips
+the `dyslexia_reader_app` target while keeping the core, adapters, and smoke
+tests buildable. Set `-DDYSLEXIA_BUILD_LINUX_APP=OFF` to skip the shell
+explicitly. When the application target is enabled and system dependencies
+are present, CMake fetches the pinned WebView source into the build directory.
+The first Tesseract-enabled configure may also download the `eng` and `ron`
+language models; OCR and reading at runtime are local.
 
 ## Free and independent
 

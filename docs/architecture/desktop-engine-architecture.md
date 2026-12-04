@@ -76,3 +76,42 @@ The cloud request/response schema, exact font asset licenses/packaging, and fina
 ## Contract and window-shell verification
 
 The portable smoke tests check capture/OCR/paragraph/renderer mock substitution and cache hit/miss behavior, including rate, selection, voice, and service-namespace keying. The Windows-only reading-aids smoke test covers emphasis ranges, ruler overlays, and bimodal highlight composition. The portable Linux build and smoke tests pass. The Windows target, WinHTTP/WinRT transport, DirectWrite hit-testing, and `%TEMP%` cache require a Windows SDK and have not been compiled or run on this host. The cloud endpoint remains provisional until implemented by the platform backend; no claim is made here that real capture/OCR or cloud UI/playback integration is implemented.
+
+## Linux desktop implementation
+
+The Linux shell is an optional CMake target (`DYSLEXIA_BUILD_LINUX_APP`) built
+on the portable common layer. `src/linux/reader_app.cpp` uses the WebView 0.12.0
+C++ API with GTK 3 and WebKitGTK 4.1; `assets/linux-reader/` contains the local
+HTML, CSS, and JavaScript surface, and the bundled fonts are copied beside the
+executable. The UI runs without a network connection. Its restrictive
+Content-Security-Policy blocks remote resources and network connections, while
+`readerBridge` accepts only validated command/payload JSON and delegates command
+handling to the common `BridgeRouter`. Profile changes use
+`JsonReadingProfileStore`, preserving the existing schema-v1 contract.
+
+Linux platform adapters live under `include/dyslexia_reader/linux/` and
+`src/linux/`: `PosixProcessRunner` runs fixed-argument child processes with
+bounded output and deadlines; `GrimSlurpScreenCapturer` uses `slurp` selection
+geometry and `grim` PPM output to create an in-memory RGBA image; and
+`SpeechDispatcherSpeechEngine` supplies offline voices and playback controls.
+The Linux `OcrService` composes that capture adapter with the existing
+Tesseract engine and paragraph rebuilder. UI capture and image OCR are sent
+through a worker thread and return to WebKit's event loop through
+`webview_dispatch`. The app also accepts `--capture` and `--file IMAGE_PATH`
+before the reader window is created.
+
+The capture implementation currently targets Wayland only; `grim` and `slurp`
+are external runtime dependencies, not embedded tools. Speech Dispatcher must
+be running with an installed synthesis voice. This provider reports no reliable
+word or sentence timing, so the shell intentionally does not display
+word-level or sentence-level playback highlights for it. Cloud speech is not
+wired into the Linux shell.
+
+`DYSLEXIA_BUILD_LINUX_APP` defaults on for Linux. If GTK 3 or WebKitGTK 4.1
+development metadata is unavailable, CMake warns and omits the native shell
+target; the common/OCR targets and smoke tests remain available. When those
+system packages are found, CMake fetches WebView 0.12.0 into the build tree
+(MIT-licensed upstream source; no WebView implementation is vendored in this
+repository). Native window compilation and runtime behavior require a host
+with WebKitGTK 4.1 and have not been verified on this host. Linux adapters,
+profile/bridge contracts, and the local UI logic have portable smoke coverage.
