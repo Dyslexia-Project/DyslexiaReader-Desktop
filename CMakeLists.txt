@@ -104,6 +104,15 @@ if(UNIX AND NOT APPLE)
     )
     enable_testing()
     add_test(NAME linux_platform_smoke COMMAND linux_platform_smoke)
+
+    find_program(DYSLEXIA_NODE_EXECUTABLE node)
+    if(DYSLEXIA_NODE_EXECUTABLE)
+        add_test(
+            NAME linux_reader_ui_smoke
+            COMMAND "${DYSLEXIA_NODE_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/linux_reader_ui_smoke.mjs"
+        )
+    endif()
 endif()
 
 option(DYSLEXIA_ENABLE_TESSERACT "Enable Tesseract OCR integration" ON)
@@ -260,6 +269,58 @@ endif()
 if(DYSLEXIA_ENABLE_TESSERACT)
     target_link_libraries(dyslexia_reader_ocr PRIVATE ${DYSLEXIA_TESSERACT_TARGET} ${DYSLEXIA_LEPTONICA_TARGET})
     target_compile_definitions(dyslexia_reader_ocr PUBLIC DYSLEXIA_HAS_TESSERACT=1)
+endif()
+
+if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(WEBKITGTK QUIET IMPORTED_TARGET webkit2gtk-4.1)
+        pkg_check_modules(GTK3 QUIET IMPORTED_TARGET gtk+-3.0)
+    endif()
+
+    if(TARGET PkgConfig::WEBKITGTK AND TARGET PkgConfig::GTK3)
+        include(FetchContent)
+        set(WEBVIEW_WEBKITGTK_API "4.1")
+        set(WEBVIEW_BUILD_DOCS OFF)
+        set(WEBVIEW_BUILD_EXAMPLES OFF)
+        set(WEBVIEW_BUILD_TESTS OFF)
+        set(WEBVIEW_ENABLE_CHECKS OFF)
+        set(WEBVIEW_INSTALL_TARGETS OFF)
+        set(WEBVIEW_BUILD_SHARED_LIBRARY OFF)
+        set(WEBVIEW_BUILD_STATIC_LIBRARY OFF)
+        FetchContent_Declare(
+            webview
+            GIT_REPOSITORY https://github.com/webview/webview.git
+            GIT_TAG 0.12.0
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(webview)
+
+        add_executable(dyslexia_reader_app src/linux/reader_app.cpp)
+        target_compile_features(dyslexia_reader_app PRIVATE cxx_std_17)
+        target_link_libraries(dyslexia_reader_app PRIVATE
+            dyslexia_reader_common
+            dyslexia_reader_linux
+            dyslexia_reader_ocr
+            webview::core
+        )
+        target_compile_options(dyslexia_reader_app PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+        )
+        add_custom_command(TARGET dyslexia_reader_app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/linux-reader"
+                    "$<TARGET_FILE_DIR:dyslexia_reader_app>/ui"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts"
+                    "$<TARGET_FILE_DIR:dyslexia_reader_app>/fonts"
+            VERBATIM
+        )
+    else()
+        message(WARNING
+            "DYSLEXIA_BUILD_LINUX_APP is ON, but WebKitGTK 4.1 and GTK 3 development files are missing; the native reader app target will be skipped."
+        )
+    endif()
 endif()
 
 # ==============================================================================

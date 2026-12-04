@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+
+const root = new URL("../assets/linux-reader/", import.meta.url);
+const html = await readFile(new URL("index.html", root), "utf8");
+const css = await readFile(new URL("reader.css", root), "utf8");
+const script = await readFile(new URL("reader.js", root), "utf8");
+const context = { window: {} };
+
+new vm.Script(script, { filename: "reader.js" }).runInNewContext(context);
+const ui = context.window.ReaderUiInternals;
+
+assert.ok(ui);
+assert.match(html, /Content-Security-Policy/u);
+assert.match(html, /default-src 'none'/u);
+assert.doesNotMatch(html, /<script[^>]+src=["']https?:/iu);
+assert.doesNotMatch(html, /<link[^>]+href=["']https?:/iu);
+assert.match(html, /id="reading-content"/u);
+assert.match(html, /id="focus-button"/u);
+assert.match(css, /#fffdd0/iu);
+assert.match(css, /#f4ecd8/iu);
+assert.match(css, /#121212/iu);
+assert.match(css, /:focus-visible/u);
+assert.match(css, /--line-width/u);
+assert.match(css, /min-height: 44px/u);
+
+assert.equal(ui.clamp(80, 14, 48), 48);
+assert.equal(ui.clamp(Number.NaN, 0, 1), 0);
+assert.match(ui.bionicMarkup("<script>"), /&lt;script&gt;/u);
+assert.match(ui.bionicMarkup("reader"), /<strong>rea<\/strong>/u);
+assert.equal(ui.validateProfile({
+  ...ui.DEFAULT_PROFILE,
+  fontSizePt: 99,
+  lineWidthCh: 12
+}).fontSizePt, 48);
+assert.equal(ui.validateProfile({
+  ...ui.DEFAULT_PROFILE,
+  fontSizePt: 99,
+  lineWidthCh: 12
+}).lineWidthCh, 35);
+assert.throws(() => ui.validateProfile({
+  ...ui.DEFAULT_PROFILE,
+  fontFamily: "untrusted-font"
+}), /Unsupported reading profile/u);
+
+console.log("linux_reader_ui_smoke: all checks passed");
