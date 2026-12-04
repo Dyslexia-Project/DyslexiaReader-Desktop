@@ -139,6 +139,14 @@ struct ReadingProfile {
     AidSettings aids;
 };
 
+struct ApplicationSettings {
+    std::uint32_t schemaVersion = 1;
+    ReaderMode mode = ReaderMode::Floating;
+    std::uint32_t windowWidth = 800;
+    std::uint32_t windowHeight = 500;
+    std::string preferredVoiceId;
+};
+
 struct FontAsset {
     FontFamily family = FontFamily::Lexend;
     std::vector<std::uint8_t> bytes;
@@ -173,11 +181,29 @@ struct WordSpan {
     OcrBoundingBox sourceBounds;
 };
 
+enum class WordCorrectionKind {
+    None,
+    MirrorReversal,
+    Transposition,
+    PhoneticSpelling,
+    DiacriticRestoration,
+    LowConfidence
+};
+
+struct ReconstructedWord {
+    TextRange text;
+    std::u16string literalText;
+    std::u16string reconstructedText;
+    float confidence = 1.0F;
+    WordCorrectionKind correctionKind = WordCorrectionKind::None;
+};
+
 struct ReadingDocument {
     std::u16string text;
     std::vector<TextRange> paragraphs;
     std::vector<TextRange> sentences;
     std::vector<WordSpan> words;
+    std::vector<ReconstructedWord> reconstructedWords;
 };
 
 struct ScreenRect {

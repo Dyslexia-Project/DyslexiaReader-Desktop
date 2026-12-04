@@ -104,4 +104,11 @@ public:
     virtual void save(const ReadingProfile& profile) = 0;
 };
 
+class ISettingsStore {
+public:
+    virtual ~ISettingsStore() = default;
+    virtual std::optional<ApplicationSettings> load() const = 0;
+    virtual void save(const ApplicationSettings& settings) const = 0;
+};
+
 }  // namespace dyslexia_reader

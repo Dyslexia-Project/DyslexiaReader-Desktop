@@ -16,6 +16,62 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32)
+    set(_dyslexia_common_default OFF)
+else()
+    set(_dyslexia_common_default ON)
+endif()
+option(DYSLEXIA_BUILD_COMMON "Build the portable C++ common layer" ${_dyslexia_common_default})
+if(UNIX AND NOT APPLE)
+    set(_dyslexia_linux_app_default ON)
+else()
+    set(_dyslexia_linux_app_default OFF)
+endif()
+option(DYSLEXIA_BUILD_LINUX_APP "Build the Linux WebKitGTK reader shell" ${_dyslexia_linux_app_default})
+
+if(DYSLEXIA_BUILD_COMMON)
+    find_package(CURL REQUIRED)
+    find_package(Threads REQUIRED)
+endif()
+find_package(nlohmann_json 3.11 QUIET)
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    if(DYSLEXIA_BUILD_COMMON)
+        include(FetchContent)
+        set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+        set(JSON_Install OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(
+            nlohmann_json
+            GIT_REPOSITORY https://github.com/nlohmann/json.git
+            GIT_TAG v3.11.3
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(nlohmann_json)
+    elseif(WIN32)
+        find_package(nlohmann_json CONFIG REQUIRED)
+    endif()
+endif()
+
+if(DYSLEXIA_BUILD_COMMON)
+    add_library(dyslexia_reader_common
+        src/common/async_executor.cpp
+        src/common/bridge_router.cpp
+        src/common/cloud_clients.cpp
+        src/common/http.cpp
+        src/common/json_file.cpp
+        src/common/profile_store.cpp
+        src/common/settings_store.cpp
+        src/common/utf.cpp
+    )
+    target_include_directories(dyslexia_reader_common PUBLIC include PRIVATE src/common)
+    target_compile_features(dyslexia_reader_common PUBLIC cxx_std_17)
+    target_link_libraries(dyslexia_reader_common
+        PUBLIC CURL::libcurl nlohmann_json::nlohmann_json Threads::Threads
+    )
+    target_compile_options(dyslexia_reader_common PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+endif()
+
 option(DYSLEXIA_ENABLE_TESSERACT "Enable Tesseract OCR integration" ON)
 
 # ==============================================================================
@@ -181,6 +237,16 @@ enable_testing()
 add_test(NAME contracts_smoke COMMAND contracts_smoke)
 add_test(NAME cloud_speech_cache_smoke COMMAND cloud_speech_cache_smoke)
 
+if(DYSLEXIA_BUILD_COMMON)
+    add_executable(common_smoke tests/common_smoke.cpp)
+    target_compile_features(common_smoke PRIVATE cxx_std_17)
+    target_link_libraries(common_smoke PRIVATE dyslexia_reader_common)
+    target_compile_options(common_smoke PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+    add_test(NAME common_smoke COMMAND common_smoke)
+endif()
+
 add_executable(paragraph_rebuilder_smoke tests/paragraph_rebuilder_smoke.cpp)
 target_link_libraries(paragraph_rebuilder_smoke PRIVATE dyslexia_reader_ocr)
 target_include_directories(paragraph_rebuilder_smoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -236,7 +302,6 @@ if(WIN32)
     target_include_directories(dyslexia_reader_windows PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_features(dyslexia_reader_windows PUBLIC cxx_std_17)
     target_compile_definitions(dyslexia_reader_windows PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0A00 _WIN32_WINNT=0x0A00 _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
-    find_package(nlohmann_json CONFIG REQUIRED)
     target_sources(dyslexia_reader_windows PRIVATE
         src/windows/profile_store.cpp
         src/windows/screen_capturer.cpp

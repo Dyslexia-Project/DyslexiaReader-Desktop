@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dyslexia Reader Document Extraction Request v1",
+  "description": "Provisional JSON request body for POST /api/v1/documents/extract. The server response follows document-extract-v1.schema.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["fileName", "mimeType", "language", "contentBase64"],
+  "properties": {
+    "fileName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "mimeType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "language": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "default": "en-US"
+    },
+    "contentBase64": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 27962028,
+      "contentEncoding": "base64",
+      "description": "Base64-encoded document bytes; decoded payload limit is 20 MiB."
+    }
+  }
+}
