@@ -131,12 +131,12 @@
         "start": {
           "type": "integer",
           "minimum": 0,
-          "description": "Start character offset in top-level reconstructedText."
+          "description": "Start UTF-16 code-unit offset in top-level reconstructedText."
         },
         "end": {
           "type": "integer",
           "minimum": 0,
-          "description": "Exclusive end character offset in top-level reconstructedText."
+          "description": "Exclusive UTF-16 code-unit offset in top-level reconstructedText."
         },
         "literalText": {
           "type": "string",

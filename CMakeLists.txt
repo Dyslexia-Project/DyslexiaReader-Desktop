@@ -16,6 +16,114 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32)
+    set(_dyslexia_common_default OFF)
+else()
+    set(_dyslexia_common_default ON)
+endif()
+option(DYSLEXIA_BUILD_COMMON "Build the portable C++ common layer" ${_dyslexia_common_default})
+if(UNIX AND NOT APPLE)
+    set(_dyslexia_linux_app_default ON)
+else()
+    set(_dyslexia_linux_app_default OFF)
+endif()
+option(DYSLEXIA_BUILD_LINUX_APP "Build the Linux WebKitGTK reader shell" ${_dyslexia_linux_app_default})
+if(DYSLEXIA_BUILD_LINUX_APP AND NOT DYSLEXIA_BUILD_COMMON)
+    message(FATAL_ERROR "DYSLEXIA_BUILD_LINUX_APP requires DYSLEXIA_BUILD_COMMON=ON.")
+endif()
+
+if(DYSLEXIA_BUILD_COMMON)
+    find_package(CURL REQUIRED)
+    find_package(Threads REQUIRED)
+endif()
+find_package(nlohmann_json 3.11 QUIET)
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    if(DYSLEXIA_BUILD_COMMON)
+        include(FetchContent)
+        set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+        set(JSON_Install OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(
+            nlohmann_json
+            GIT_REPOSITORY https://github.com/nlohmann/json.git
+            GIT_TAG v3.11.3
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(nlohmann_json)
+    elseif(WIN32)
+        find_package(nlohmann_json CONFIG REQUIRED)
+    endif()
+endif()
+
+if(DYSLEXIA_BUILD_COMMON)
+    add_library(dyslexia_reader_common
+        src/common/async_executor.cpp
+        src/common/bridge_router.cpp
+        src/common/cloud_clients.cpp
+        src/common/http.cpp
+        src/common/json_file.cpp
+        src/common/profile_store.cpp
+        src/common/settings_store.cpp
+        src/common/utf.cpp
+    )
+    target_include_directories(dyslexia_reader_common PUBLIC include PRIVATE src/common)
+    target_compile_features(dyslexia_reader_common PUBLIC cxx_std_17)
+    target_link_libraries(dyslexia_reader_common
+        PUBLIC CURL::libcurl nlohmann_json::nlohmann_json Threads::Threads
+    )
+    target_compile_options(dyslexia_reader_common PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+endif()
+
+if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
+    pkg_check_modules(SPEECH_DISPATCHER QUIET IMPORTED_TARGET speech-dispatcher)
+    pkg_check_modules(ESPEAK_NG REQUIRED IMPORTED_TARGET espeak-ng)
+
+    add_library(dyslexia_reader_linux
+        src/linux/process.cpp
+        src/linux/profile_store.cpp
+        src/linux/screen_capturer.cpp
+        src/linux/espeak_ng_engine.cpp
+        src/linux/speech_dispatcher_engine.cpp
+    )
+    target_include_directories(dyslexia_reader_linux PUBLIC include)
+    target_compile_features(dyslexia_reader_linux PUBLIC cxx_std_17)
+    target_link_libraries(dyslexia_reader_linux
+        PUBLIC dyslexia_reader_common Threads::Threads PkgConfig::GIO
+        PRIVATE PkgConfig::ESPEAK_NG
+    )
+    target_compile_definitions(dyslexia_reader_linux PRIVATE DYSLEXIA_HAS_ESPEAK_NG=1)
+    target_compile_options(dyslexia_reader_linux PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+    if(TARGET PkgConfig::SPEECH_DISPATCHER)
+        target_link_libraries(dyslexia_reader_linux PRIVATE PkgConfig::SPEECH_DISPATCHER)
+        target_compile_definitions(dyslexia_reader_linux PRIVATE DYSLEXIA_HAS_SPEECH_DISPATCHER=1)
+    else()
+        message(WARNING "Speech Dispatcher development files are missing; Linux speech adapter will report unavailable.")
+    endif()
+
+    add_executable(linux_platform_smoke tests/linux_platform_smoke.cpp)
+    target_compile_features(linux_platform_smoke PRIVATE cxx_std_17)
+    target_link_libraries(linux_platform_smoke PRIVATE dyslexia_reader_linux)
+    target_compile_options(linux_platform_smoke PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+    enable_testing()
+    add_test(NAME linux_platform_smoke COMMAND linux_platform_smoke)
+
+    find_program(DYSLEXIA_NODE_EXECUTABLE node)
+    if(DYSLEXIA_NODE_EXECUTABLE)
+        add_test(
+            NAME linux_reader_ui_smoke
+            COMMAND "${DYSLEXIA_NODE_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/linux_reader_ui_smoke.mjs"
+        )
+    endif()
+endif()
+
 option(DYSLEXIA_ENABLE_TESSERACT "Enable Tesseract OCR integration" ON)
 
 # ==============================================================================
@@ -140,8 +248,12 @@ target_compile_features(dyslexia_reader_core PUBLIC cxx_std_17)
 
 if(WIN32)
     set(OCR_SRC src/windows/ocr_service.cpp)
-else()
+elseif(APPLE)
     set(OCR_SRC src/mac/ocr_service.cpp)
+elseif(DYSLEXIA_BUILD_LINUX_APP)
+    set(OCR_SRC src/linux/ocr_service.cpp)
+else()
+    set(OCR_SRC "")
 endif()
 if(DYSLEXIA_ENABLE_TESSERACT)
     list(APPEND OCR_SRC src/tesseract_ocr.cpp)
@@ -161,10 +273,69 @@ if(DYSLEXIA_OCR_LINK_DIRS)
 endif()
 target_compile_features(dyslexia_reader_ocr PUBLIC cxx_std_17)
 target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_core)
+if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+    target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_linux)
+endif()
 
 if(DYSLEXIA_ENABLE_TESSERACT)
     target_link_libraries(dyslexia_reader_ocr PRIVATE ${DYSLEXIA_TESSERACT_TARGET} ${DYSLEXIA_LEPTONICA_TARGET})
     target_compile_definitions(dyslexia_reader_ocr PUBLIC DYSLEXIA_HAS_TESSERACT=1)
+    if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+        target_link_libraries(dyslexia_reader_linux PUBLIC ${DYSLEXIA_LEPTONICA_TARGET})
+        target_compile_definitions(dyslexia_reader_linux PRIVATE DYSLEXIA_HAS_LEPTONICA=1)
+    endif()
+endif()
+
+if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(WEBKITGTK QUIET IMPORTED_TARGET webkit2gtk-4.1)
+        pkg_check_modules(GTK3 QUIET IMPORTED_TARGET gtk+-3.0)
+    endif()
+
+    if(TARGET PkgConfig::WEBKITGTK AND TARGET PkgConfig::GTK3)
+        include(FetchContent)
+        set(WEBVIEW_WEBKITGTK_API "4.1")
+        set(WEBVIEW_BUILD_DOCS OFF)
+        set(WEBVIEW_BUILD_EXAMPLES OFF)
+        set(WEBVIEW_BUILD_TESTS OFF)
+        set(WEBVIEW_ENABLE_CHECKS OFF)
+        set(WEBVIEW_INSTALL_TARGETS OFF)
+        set(WEBVIEW_BUILD_SHARED_LIBRARY OFF)
+        set(WEBVIEW_BUILD_STATIC_LIBRARY OFF)
+        FetchContent_Declare(
+            webview
+            GIT_REPOSITORY https://github.com/webview/webview.git
+            GIT_TAG 0.12.0
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(webview)
+
+        add_executable(dyslexia_reader_app src/linux/reader_app.cpp)
+        target_compile_features(dyslexia_reader_app PRIVATE cxx_std_17)
+        target_link_libraries(dyslexia_reader_app PRIVATE
+            dyslexia_reader_common
+            dyslexia_reader_linux
+            dyslexia_reader_ocr
+            webview::core
+        )
+        target_compile_options(dyslexia_reader_app PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+        )
+        add_custom_command(TARGET dyslexia_reader_app POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/linux-reader"
+                    "$<TARGET_FILE_DIR:dyslexia_reader_app>/ui"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts"
+                    "$<TARGET_FILE_DIR:dyslexia_reader_app>/fonts"
+            VERBATIM
+        )
+    else()
+        message(WARNING
+            "DYSLEXIA_BUILD_LINUX_APP is ON, but WebKitGTK 4.1 and GTK 3 development files are missing; the native reader app target will be skipped."
+        )
+    endif()
 endif()
 
 # ==============================================================================
@@ -181,9 +352,23 @@ enable_testing()
 add_test(NAME contracts_smoke COMMAND contracts_smoke)
 add_test(NAME cloud_speech_cache_smoke COMMAND cloud_speech_cache_smoke)
 
+if(DYSLEXIA_BUILD_COMMON)
+    add_executable(common_smoke tests/common_smoke.cpp)
+    target_compile_features(common_smoke PRIVATE cxx_std_17)
+    target_link_libraries(common_smoke PRIVATE dyslexia_reader_common)
+    target_compile_options(common_smoke PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
+    )
+    add_test(NAME common_smoke COMMAND common_smoke)
+endif()
+
 add_executable(paragraph_rebuilder_smoke tests/paragraph_rebuilder_smoke.cpp)
 target_link_libraries(paragraph_rebuilder_smoke PRIVATE dyslexia_reader_ocr)
 target_include_directories(paragraph_rebuilder_smoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(DYSLEXIA_ENABLE_TESSERACT)
+    target_include_directories(paragraph_rebuilder_smoke PRIVATE ${DYSLEXIA_OCR_INCLUDE_DIRS})
+    target_link_libraries(paragraph_rebuilder_smoke PRIVATE ${DYSLEXIA_LEPTONICA_TARGET})
+endif()
 add_test(NAME paragraph_rebuilder_smoke COMMAND paragraph_rebuilder_smoke)
 
 # ==============================================================================
@@ -236,7 +421,6 @@ if(WIN32)
     target_include_directories(dyslexia_reader_windows PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_features(dyslexia_reader_windows PUBLIC cxx_std_17)
     target_compile_definitions(dyslexia_reader_windows PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX WINVER=0x0A00 _WIN32_WINNT=0x0A00 _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
-    find_package(nlohmann_json CONFIG REQUIRED)
     target_sources(dyslexia_reader_windows PRIVATE
         src/windows/profile_store.cpp
         src/windows/screen_capturer.cpp

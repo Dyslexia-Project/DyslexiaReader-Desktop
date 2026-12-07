@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'">
+  <title>Dyslexia Reader</title>
+  <link rel="stylesheet" href="./reader.css">
+  <script src="./reader.js" defer></script>
+</head>
+<body data-theme="warm-cream">
+  <header class="toolbar">
+    <div class="brand">
+      <h1>Dyslexia Reader</h1>
+      <p>Private, offline reading workspace</p>
+    </div>
+    <div class="toolbar-actions">
+      <button id="capture-button" type="button">Capture text</button>
+      <label class="path-control">
+        <span class="visually-hidden">Reading file path</span>
+        <input id="file-path" type="text" autocomplete="off"
+               placeholder="Image or document path">
+      </label>
+      <button id="choose-file-button" type="button">Choose file</button>
+      <button id="open-image-button" type="button">Open image offline</button>
+      <button id="cloud-extract-button" type="button">
+        Cloud extract…
+      </button>
+      <button id="focus-button" type="button" aria-pressed="false">
+        Focus mode
+      </button>
+    </div>
+  </header>
+  <p class="privacy-notice">
+    Images can be read locally. Cloud extraction sends the selected document
+    only after you confirm the upload.
+  </p>
+
+  <main class="workspace">
+    <aside class="settings" aria-label="Reading settings">
+      <h2>Appearance</h2>
+      <label>
+        Font family
+        <select id="font-family">
+          <option value="Lexend">Lexend</option>
+          <option value="Atkinson Hyperlegible">Atkinson Hyperlegible</option>
+          <option value="OpenDyslexic">OpenDyslexic</option>
+        </select>
+      </label>
+      <label>
+        Font size <output id="font-size-value" for="font-size">20 pt</output>
+        <input id="font-size" type="range" min="14" max="48" step="1" value="20">
+      </label>
+      <label>
+        Letter spacing
+        <input id="letter-spacing" type="range" min="0" max="0.2"
+               step="0.01" value="0.02">
+      </label>
+      <label>
+        Word spacing
+        <input id="word-spacing" type="range" min="0" max="0.5"
+               step="0.01" value="0.1">
+      </label>
+      <label>
+        Line height
+        <input id="line-height" type="range" min="1" max="2.5"
+               step="0.1" value="1.6">
+      </label>
+      <label>
+        Reading width
+        <input id="line-width" type="range" min="35" max="100"
+               step="1" value="65">
+      </label>
+      <label>
+        Color theme
+        <select id="theme">
+          <option value="warm-cream">Warm Cream</option>
+          <option value="sepia">Sepia</option>
+          <option value="dark-high-contrast">Dark High-Contrast</option>
+        </select>
+      </label>
+      <fieldset>
+        <legend>Reading aids</legend>
+        <label class="toggle">
+          <input id="bionic-reading" type="checkbox">
+          <span>Bionic Reading</span>
+        </label>
+        <label class="toggle">
+          <input id="reading-ruler" type="checkbox">
+          <span>Reading Ruler</span>
+        </label>
+        <label class="toggle">
+          <input id="bimodal-highlighting" type="checkbox" checked>
+          <span>Bimodal highlighting</span>
+        </label>
+      </fieldset>
+      <button id="save-profile-button" class="secondary" type="button">
+        Save reading profile
+      </button>
+    </aside>
+
+    <section class="reader-panel" aria-label="Reading area">
+      <div class="playback-toolbar" aria-label="Speech controls">
+        <button id="play-button" type="button" aria-label="Start speech">
+          Play
+        </button>
+        <button id="pause-button" type="button" disabled>Pause</button>
+        <button id="resume-button" type="button" disabled>Resume</button>
+        <button id="stop-button" type="button" disabled>Stop</button>
+        <label class="voice-control">
+          Voice
+          <select id="voice-select" aria-label="Speech voice">
+            <option value="">Loading voices…</option>
+          </select>
+        </label>
+        <label class="rate-control">
+          Speed
+          <input id="speech-rate" type="range" min="0.5" max="2"
+                 step="0.1" value="1">
+        </label>
+      </div>
+
+      <div id="status" class="status" role="status" aria-live="polite">
+        Loading reader…
+      </div>
+      <div id="reading-pane" class="reading-pane">
+        <div id="ruler-overlay" class="ruler-overlay" aria-hidden="true">
+          <div class="ruler-shade ruler-shade-top"></div>
+          <div class="ruler-band"></div>
+          <div class="ruler-shade ruler-shade-bottom"></div>
+        </div>
+        <article id="reading-content" class="reading-content" tabindex="0"
+                 contenteditable="true" spellcheck="false"
+                 aria-label="Editable reading text"></article>
+        <p id="empty-state" class="empty-state">
+          Capture a screen selection, open an image, or type text here.
+          Your text stays on this device.
+        </p>
+      </div>
+      <div class="reader-footer">
+        <span id="speech-status">Speech is not playing</span>
+        <span id="sync-status">Highlighting follows actual provider timing marks when available.</span>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

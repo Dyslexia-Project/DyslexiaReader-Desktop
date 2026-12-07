@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dyslexia Reader Profile Share v1",
+  "description": "POST and GET JSON bodies for /api/v1/profiles/share. Profile fields follow reading-profile.schema.json.",
+  "oneOf": [
+    { "$ref": "#/$defs/shareResponse" },
+    { "$ref": "reading-profile.schema.json" }
+  ],
+  "$defs": {
+    "shareResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]{4,16}$"
+        }
+      }
+    }
+  }
+}

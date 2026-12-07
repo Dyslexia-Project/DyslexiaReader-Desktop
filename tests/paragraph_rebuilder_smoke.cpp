@@ -3,6 +3,7 @@
 #ifdef DYSLEXIA_HAS_TESSERACT
 #include "dyslexia_reader/tesseract_ocr_engine.hpp"
 #include "ocr_build_paths.hpp"
+#include <leptonica/allheaders.h>
 #endif
 
 #include <cstdlib>
@@ -91,6 +92,10 @@ void test_hyphen_wrap_and_paragraph_breaks() {
     CHECK(slice(doc.text, doc.words[1].text) == u"multisyllable");
     CHECK(doc.words[1].sourceBounds.x == 20.0F);
     CHECK(doc.words[1].sourceBounds.width == 170.0F);
+    CHECK(doc.reconstructedWords.size() == 1);
+    CHECK(doc.reconstructedWords[0].text.start == doc.words[1].text.start);
+    CHECK(doc.reconstructedWords[0].literalText == u"multi-\nsyllable");
+    CHECK(doc.reconstructedWords[0].reconstructedText == u"multisyllable");
 }
 
 void test_utf8_clipboard_rebuilder() {
@@ -131,6 +136,56 @@ void test_tesseract_engine_on_sample_image() {
     const OcrResult ocr = engine.recognize_file(sample.string());
     CHECK(!ocr.lines.empty());
     CHECK(ocr.languageTag == "en-US");
+
+    Pix* source = pixRead(sample.string().c_str());
+    CHECK(source != nullptr);
+    CapturedImage captured;
+    captured.width = static_cast<std::uint32_t>(pixGetWidth(source));
+    captured.height = static_cast<std::uint32_t>(pixGetHeight(source));
+    captured.strideBytes = captured.width * 4;
+    captured.pixelFormat = PixelFormat::Rgba8;
+    captured.pixels.resize(
+        static_cast<std::size_t>(captured.strideBytes) * captured.height);
+    for (std::uint32_t y = 0; y < captured.height; ++y) {
+        for (std::uint32_t x = 0; x < captured.width; ++x) {
+            l_uint32 pixel = 0;
+            CHECK(pixGetPixel(source, static_cast<l_int32>(x),
+                              static_cast<l_int32>(y), &pixel) == 0);
+            l_int32 red = 0;
+            l_int32 green = 0;
+            l_int32 blue = 0;
+            extractRGBValues(pixel, &red, &green, &blue);
+            const std::size_t offset =
+                static_cast<std::size_t>(y) * captured.strideBytes + x * 4;
+            captured.pixels[offset] = static_cast<std::uint8_t>(red);
+            captured.pixels[offset + 1] = static_cast<std::uint8_t>(green);
+            captured.pixels[offset + 2] = static_cast<std::uint8_t>(blue);
+            captured.pixels[offset + 3] = 255;
+        }
+    }
+    pixDestroy(&source);
+    const OcrResult capturedOcr = engine.recognize(captured);
+    CHECK(!capturedOcr.lines.empty());
+    CHECK(capturedOcr.languageTag == "en-US");
+
+    CapturedImage invalidImage;
+    bool rejectedInvalidImage = false;
+    try {
+        (void)engine.recognize(invalidImage);
+    } catch (const ReaderError& error) {
+        rejectedInvalidImage = error.code() == ReaderErrorCode::OcrFailed;
+    }
+    CHECK(rejectedInvalidImage);
+
+    engine.set_language_tag("../../invalid-language");
+    bool rejectedUnsupportedLanguage = false;
+    try {
+        (void)engine.recognize_file(sample.string());
+    } catch (const ReaderError& error) {
+        rejectedUnsupportedLanguage =
+            error.code() == ReaderErrorCode::OcrLanguageUnavailable;
+    }
+    CHECK(rejectedUnsupportedLanguage);
 
     // Verify thread-safe runtime switching to Romanian (ro-RO) if ron.traineddata is present
     engine.set_language_tag("ro-RO");

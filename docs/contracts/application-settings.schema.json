@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dyslexia Reader Local Application Settings",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "mode",
+    "windowWidth",
+    "windowHeight",
+    "preferredVoiceId"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "mode": { "type": "string", "enum": ["floating", "focus"] },
+    "windowWidth": { "type": "integer", "minimum": 640, "maximum": 8192 },
+    "windowHeight": { "type": "integer", "minimum": 360, "maximum": 8192 },
+    "preferredVoiceId": { "type": "string", "maxLength": 512 }
+  }
+}

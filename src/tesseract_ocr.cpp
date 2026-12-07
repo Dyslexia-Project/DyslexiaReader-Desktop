@@ -91,21 +91,25 @@ std::string to_tesseract_language(std::string_view languageTag) {
         languageTag == "bilingual" || languageTag == "bilingual-en-ro") {
         return "ron+eng";
     }
-    return std::string(languageTag);
+    throw dyslexia_reader::ReaderError(
+        dyslexia_reader::ReaderErrorCode::OcrLanguageUnavailable,
+        "Unsupported OCR language '" + std::string(languageTag) +
+            "'; supported languages are English, Romanian, and bilingual EN/RO.");
 }
 
 std::string normalize_bcp47_tag(std::string_view languageTag) {
-    if (languageTag.empty() || languageTag == "eng" || languageTag == "en") {
+    if (languageTag.empty() || languageTag == "eng" || languageTag == "en" ||
+        languageTag == "en-US" || languageTag == "en-GB") {
         return "en-US";
     }
     if (languageTag == "ron" || languageTag == "ro" ||
-        languageTag == "ro_RO") {
+        languageTag == "ro_RO" || languageTag == "ro-RO") {
         return "ro-RO";
     }
     if (languageTag == "eng+ron" || languageTag == "ron+eng" ||
         languageTag == "en+ro" || languageTag == "ro+en" ||
-        languageTag == "bilingual") {
-        return "ro-RO";
+        languageTag == "bilingual" || languageTag == "bilingual-en-ro") {
+        return "bilingual-en-ro";
     }
     return std::string(languageTag);
 }
@@ -132,24 +136,38 @@ std::u16string normalize_romanian_diacritics(std::u16string text) {
     return text;
 }
 
-bool init_tesseract(tesseract::TessBaseAPI& tess, const std::string& tesseractLang) {
+bool init_tesseract(tesseract::TessBaseAPI& tess,
+                    const std::string& tesseractLang,
+                    std::string* initializedLanguage = nullptr) {
     for (const auto& candidate : tessdata_candidates()) {
         if (tess.Init(candidate.c_str(), tesseractLang.c_str()) == 0) {
+            if (initializedLanguage != nullptr) {
+                *initializedLanguage = tesseractLang;
+            }
             return true;
         }
         tess.End();
     }
     if (tess.Init(nullptr, tesseractLang.c_str()) == 0) {
+        if (initializedLanguage != nullptr) {
+            *initializedLanguage = tesseractLang;
+        }
         return true;
     }
     tess.End();
     if (tesseractLang == "ron+eng" || tesseractLang == "eng+ron") {
         for (const auto& candidate : tessdata_candidates()) {
             if (tess.Init(candidate.c_str(), "ron") == 0) {
+                if (initializedLanguage != nullptr) {
+                    *initializedLanguage = "ron";
+                }
                 return true;
             }
             tess.End();
             if (tess.Init(candidate.c_str(), "eng") == 0) {
+                if (initializedLanguage != nullptr) {
+                    *initializedLanguage = "eng";
+                }
                 return true;
             }
             tess.End();
@@ -180,15 +198,28 @@ PixPtr captured_image_to_pix32(const dyslexia_reader::CapturedImage& image) {
             dyslexia_reader::ReaderErrorCode::OcrFailed,
             "Unsupported pixel format passed to Tesseract OCR engine.");
     }
-    if (image.width == 0 || image.height == 0 ||
-        image.strideBytes < image.width * 4) {
+    const auto width = static_cast<std::size_t>(image.width);
+    const auto height = static_cast<std::size_t>(image.height);
+    if (width == 0 || height == 0 ||
+        width > static_cast<std::size_t>(std::numeric_limits<l_int32>::max()) ||
+        height > static_cast<std::size_t>(std::numeric_limits<l_int32>::max()) ||
+        width > std::numeric_limits<std::size_t>::max() / 4 ||
+        !std::isfinite(image.scaleX) || image.scaleX <= 0.0F ||
+        !std::isfinite(image.scaleY) || image.scaleY <= 0.0F) {
+        throw dyslexia_reader::ReaderError(
+            dyslexia_reader::ReaderErrorCode::OcrFailed,
+            "Captured image has invalid dimensions or scale.");
+    }
+    const std::size_t rowBytes = width * 4;
+    if (static_cast<std::size_t>(image.strideBytes) < rowBytes ||
+        height > std::numeric_limits<std::size_t>::max() /
+                     static_cast<std::size_t>(image.strideBytes)) {
         throw dyslexia_reader::ReaderError(
             dyslexia_reader::ReaderErrorCode::OcrFailed,
             "Captured image has invalid dimensions or stride.");
     }
     const std::size_t requiredBytes =
-        static_cast<std::size_t>(image.strideBytes) *
-        static_cast<std::size_t>(image.height);
+        static_cast<std::size_t>(image.strideBytes) * height;
     if (image.pixels.size() < requiredBytes) {
         throw dyslexia_reader::ReaderError(
             dyslexia_reader::ReaderErrorCode::OcrFailed,
@@ -204,8 +235,6 @@ PixPtr captured_image_to_pix32(const dyslexia_reader::CapturedImage& image) {
             "Could not allocate Leptonica image buffer for OCR.");
     }
 
-    const std::size_t width = static_cast<std::size_t>(image.width);
-    const std::size_t height = static_cast<std::size_t>(image.height);
     const std::size_t srcStride = static_cast<std::size_t>(image.strideBytes);
     const bool isBgra =
         image.pixelFormat == dyslexia_reader::PixelFormat::Bgra8;
@@ -494,7 +523,8 @@ dyslexia_reader::OcrResult recognize_ocr_result_tesseract(
 
     tesseract::TessBaseAPI tess;
     const std::string tessLang = to_tesseract_language(languageTag);
-    if (!init_tesseract(tess, tessLang)) {
+    std::string initializedLanguage;
+    if (!init_tesseract(tess, tessLang, &initializedLanguage)) {
         throw dyslexia_reader::ReaderError(
             dyslexia_reader::ReaderErrorCode::OcrLanguageUnavailable,
             "Could not initialize Tesseract language model '" + tessLang + "'.");
@@ -502,20 +532,22 @@ dyslexia_reader::OcrResult recognize_ocr_result_tesseract(
 
     configure_tesseract_for_reading(tess);
     tess.SetImage(pre.pix.get());
-    const float scale = image.scaleX > 0.25F ? image.scaleX : 1.0F;
-    const int dpi = std::clamp(
-        static_cast<int>(std::lround(96.0F * scale * pre.scaleFactor)), 150,
-        600);
+    const double scale = image.scaleX > 0.25F ? image.scaleX : 1.0F;
+    const auto estimatedDpi = std::clamp(
+        96.0 * scale * static_cast<double>(pre.scaleFactor), 150.0, 600.0);
+    const int dpi = static_cast<int>(std::lround(estimatedDpi));
     tess.SetSourceResolution(dpi);
 
-    return extract_ocr_result(tess, languageTag, pre.scaleFactor, pre.borderPx);
+    return extract_ocr_result(tess, initializedLanguage, pre.scaleFactor,
+                              pre.borderPx);
 }
 
 dyslexia_reader::OcrResult recognize_file_ocr_result_tesseract(
     const std::string& imagePath, std::string_view languageTag) {
     tesseract::TessBaseAPI tess;
     const std::string tessLang = to_tesseract_language(languageTag);
-    if (!init_tesseract(tess, tessLang)) {
+    std::string initializedLanguage;
+    if (!init_tesseract(tess, tessLang, &initializedLanguage)) {
         throw dyslexia_reader::ReaderError(
             dyslexia_reader::ReaderErrorCode::OcrLanguageUnavailable,
             "Could not initialize Tesseract language model '" + tessLang + "'.");
@@ -533,11 +565,11 @@ dyslexia_reader::OcrResult recognize_file_ocr_result_tesseract(
     if (pre.pix) {
         tess.SetImage(pre.pix.get());
         tess.SetSourceResolution(300);
-        return extract_ocr_result(tess, languageTag, pre.scaleFactor,
+        return extract_ocr_result(tess, initializedLanguage, pre.scaleFactor,
                                   pre.borderPx);
     }
     tess.SetImage(image.get());
-    return extract_ocr_result(tess, languageTag);
+    return extract_ocr_result(tess, initializedLanguage);
 }
 
 }  // namespace DyslexiaReader::detail
