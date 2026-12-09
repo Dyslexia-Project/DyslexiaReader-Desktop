@@ -197,6 +197,7 @@ private:
     void show_aids_category_menu(HWND anchorButton);
     void show_tools_category_menu(HWND anchorButton);
     void select_preferred_voice_for_language(ReaderLanguage language);
+    std::string selected_speech_voice() const;
     [[nodiscard]] float current_toolbar_height_dip() const noexcept;
     [[nodiscard]] std::wstring build_reading_stats_text() const;
     void draw_toolbar_button(const DRAWITEMSTRUCT* dis) const;
@@ -285,6 +286,7 @@ private:
     ISpeechEngine* speechEngine_ = nullptr;
     std::shared_ptr<SpeechDispatchState> speechDispatch_;
     std::vector<VoiceInfo> speechVoices_;
+    std::wstring playbackVoiceLabel_;
     SpeechCapabilities speechCapabilities_;
     std::uint64_t speechSession_ = 0;
     PlaybackState speechState_ = PlaybackState::Idle;

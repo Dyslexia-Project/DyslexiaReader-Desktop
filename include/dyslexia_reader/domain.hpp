@@ -78,7 +78,8 @@ enum class SpeechEventKind {
     Stopped,
     Completed,
     MarkReached,
-    Failed
+    Failed,
+    VoiceChanged
 };
 
 enum class PixelFormat {

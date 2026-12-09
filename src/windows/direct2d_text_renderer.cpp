@@ -499,6 +499,15 @@ void Direct2DTextRenderer::select_preferred_voice_for_language(
     if (speechVoiceCombo_ == nullptr || speechVoices_.empty()) {
         return;
     }
+    if (language == ReaderLanguage::BilingualEnRo) {
+        const auto automatic = std::find_if(speechVoices_.begin(), speechVoices_.end(),
+            [](const VoiceInfo& voice) { return voice.id == "auto:en+ro"; });
+        if (automatic != speechVoices_.end()) {
+            SendMessageW(speechVoiceCombo_, CB_SETCURSEL,
+                         static_cast<WPARAM>(automatic - speechVoices_.begin()), 0);
+            return;
+        }
+    }
     const bool wantRo = (language == ReaderLanguage::Romanian);
     for (std::size_t i = 0; i < speechVoices_.size(); ++i) {
         std::string loc = speechVoices_[i].locale;
@@ -2317,7 +2326,7 @@ void Direct2DTextRenderer::initialize_speech_controls() {
     try {
         speechVoices_ = speechEngine_->voices();
     } catch (const ReaderError& error) {
-        MessageBoxA(hwnd_, error.what(), "Offline speech unavailable",
+        MessageBoxA(hwnd_, error.what(), "Speech unavailable",
                     MB_OK | MB_ICONWARNING);
         return;
     }
@@ -2350,6 +2359,7 @@ void Direct2DTextRenderer::initialize_speech_controls() {
                           "Could not select the default speech voice");
     }
     speechAvailable_ = !speechVoices_.empty();
+    select_preferred_voice_for_language(language_);
 }
 
 void Direct2DTextRenderer::layout_toolbar_controls() {
@@ -2582,7 +2592,7 @@ void Direct2DTextRenderer::layout_toolbar_controls() {
     move(readingRulerCheckBox_, 660, 50, 100, 22);
     move(bimodalHighlightingCheckBox_, 764, 50, 96, 22);
 
-    // Row 3: Offline speech controls + right-aligned shortcut hint.
+    // Row 3: Speech controls and playback status or keyboard hints.
     move(speechVoiceLabel_, 16, 88, 38, 24);
     move(speechVoiceCombo_, 56, 86, 142, 220);
     move(speechPlayButton_, 202, 86, 56, 28);
@@ -2772,6 +2782,7 @@ void Direct2DTextRenderer::sync_toolbar_controls() {
     if (shortcutHintLabel_ != nullptr) {
         SetWindowTextW(
             shortcutHintLabel_,
+            !playbackVoiceLabel_.empty() ? playbackVoiceLabel_.c_str() :
             language_ == ReaderLanguage::Romanian
                 ? L"Click-Dr / D: Dic\u021Bionar  \u2022  Ctrl+Roti\u021B\u0103: Zoom  \u2022  Alt+1/2/3: Format  \u2022  F1: Ajutor"
                 : L"R-Click / D: Define  \u2022  Ctrl+Wheel: Zoom  \u2022  Alt+1/2/3: Layout  \u2022  F1: Help");
@@ -3072,7 +3083,7 @@ void Direct2DTextRenderer::show_audio_category_menu(HWND anchorButton) {
             ? SendMessageW(speechVoiceCombo_, CB_GETCURSEL, 0, 0)
             : CB_ERR;
     if (speechVoices_.empty()) {
-        AppendMenuW(voiceMenu, MF_STRING | MF_GRAYED, 0, L"No offline voices available");
+        AppendMenuW(voiceMenu, MF_STRING | MF_GRAYED, 0, L"No speech voices available");
     } else {
         for (std::size_t i = 0; i < speechVoices_.size() && i < 60; ++i) {
             const auto label = wide_from_utf8(
@@ -3678,35 +3689,38 @@ void Direct2DTextRenderer::handle_horizontal_scroll(HWND control) {
     commit_ui_profile(updated);
 }
 
+std::string Direct2DTextRenderer::selected_speech_voice() const {
+    const auto selected = SendMessageW(speechVoiceCombo_, CB_GETCURSEL, 0, 0);
+    if (selected == CB_ERR) {
+        throw ReaderError(ReaderErrorCode::SpeechUnavailable, "Select a speech voice before playback");
+    }
+    const auto index = static_cast<std::size_t>(SendMessageW(
+        speechVoiceCombo_, CB_GETITEMDATA, static_cast<WPARAM>(selected), 0));
+    if (index >= speechVoices_.size()) {
+        throw ReaderError(ReaderErrorCode::SpeechUnavailable, "The selected speech voice is invalid");
+    }
+    if (language_ == ReaderLanguage::BilingualEnRo &&
+        std::none_of(speechVoices_.begin(), speechVoices_.end(),
+                     [](const VoiceInfo& voice) { return voice.id == "auto:en+ro"; })) {
+        return "auto:en+ro";
+    }
+    return speechVoices_[index].id;
+}
+
 void Direct2DTextRenderer::start_speech_request(
     std::optional<TextRange> selection) {
     if (speechEngine_ == nullptr || !speechAvailable_) {
         return;
     }
     try {
-        const LRESULT selected =
-            SendMessageW(speechVoiceCombo_, CB_GETCURSEL, 0, 0);
-        if (selected == CB_ERR) {
-            throw ReaderError(ReaderErrorCode::SpeechUnavailable,
-                              "Select a local speech voice before playback");
-        }
-        const auto voiceIndex = static_cast<std::size_t>(
-            SendMessageW(speechVoiceCombo_, CB_GETITEMDATA,
-                         static_cast<WPARAM>(selected), 0));
-        if (voiceIndex >= speechVoices_.size()) {
-            throw ReaderError(ReaderErrorCode::SpeechUnavailable,
-                              "The selected local speech voice is invalid");
-        }
-
         speechTracksDocument_ = true;
         SpeechRequest request;
         request.text = document_.text;
         request.selection = selection;
-        request.voiceId = language_ == ReaderLanguage::BilingualEnRo
-                              ? std::string("auto:en+ro")
-                              : speechVoices_[voiceIndex].id;
+        request.voiceId = selected_speech_voice();
         request.rate = speechRate_;
         speechState_ = PlaybackState::Loading;
+        playbackVoiceLabel_.clear();
         highlights_ = {};
         highlights_.wordTimingReliable = speechCapabilities_.wordTiming;
         highlights_.sentenceTimingReliable =
@@ -3800,26 +3814,13 @@ void Direct2DTextRenderer::speak_text_utf8(const std::string& utf8Text) {
                         reinterpret_cast<wchar_t*>(u16.data()), needed);
 
     try {
-        const LRESULT selected =
-            SendMessageW(speechVoiceCombo_, CB_GETCURSEL, 0, 0);
-        if (selected == CB_ERR) {
-            return;
-        }
-        const auto voiceIndex = static_cast<std::size_t>(
-            SendMessageW(speechVoiceCombo_, CB_GETITEMDATA,
-                         static_cast<WPARAM>(selected), 0));
-        if (voiceIndex >= speechVoices_.size()) {
-            return;
-        }
-
         speechTracksDocument_ = false;
         SpeechRequest request;
         request.text = std::move(u16);
-        request.voiceId = language_ == ReaderLanguage::BilingualEnRo
-                              ? std::string("auto:en+ro")
-                              : speechVoices_[voiceIndex].id;
+        request.voiceId = selected_speech_voice();
         request.rate = speechRate_;
         speechState_ = PlaybackState::Loading;
+        playbackVoiceLabel_.clear();
         highlights_ = {};
         refresh_highlight_visuals();
         sync_toolbar_controls();
@@ -3918,12 +3919,16 @@ void Direct2DTextRenderer::handle_speech_event(const SpeechEvent& event) {
     case SpeechEventKind::Paused:
         speechState_ = PlaybackState::Paused;
         break;
+    case SpeechEventKind::VoiceChanged:
+        playbackVoiceLabel_ = wide_from_utf8(event.message);
+        break;
     case SpeechEventKind::Stopped:
     case SpeechEventKind::Completed:
         speechState_ = event.kind == SpeechEventKind::Completed
                            ? PlaybackState::Completed
                            : PlaybackState::Stopped;
         highlights_ = {};
+        playbackVoiceLabel_.clear();
         break;
     case SpeechEventKind::MarkReached:
         if (!speechTracksDocument_) {
@@ -3958,6 +3963,7 @@ void Direct2DTextRenderer::handle_speech_event(const SpeechEvent& event) {
     case SpeechEventKind::Failed:
         speechState_ = PlaybackState::Failed;
         highlights_ = {};
+        playbackVoiceLabel_.clear();
         MessageBoxA(hwnd_,
                     event.message.empty() ? "Windows speech playback failed"
                                           : event.message.c_str(),

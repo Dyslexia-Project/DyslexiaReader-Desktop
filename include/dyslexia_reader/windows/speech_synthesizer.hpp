@@ -9,6 +9,7 @@ namespace dyslexia_reader::windows {
 class WindowsSpeechEngine final : public ISpeechEngine {
 public:
     WindowsSpeechEngine();
+    explicit WindowsSpeechEngine(std::shared_ptr<ICloudSpeechClient> cloudClient);
     ~WindowsSpeechEngine() override;
 
     WindowsSpeechEngine(const WindowsSpeechEngine&) = delete;

@@ -1,9 +1,14 @@
 #include "dyslexia_reader/caching_cloud_speech_client.hpp"
 #include "dyslexia_reader/windows/cloud_speech_client.hpp"
+#include "dyslexia_reader/windows/speech_synthesizer.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <string>
 
 #define CHECK(cond)                                                          \
@@ -23,6 +28,24 @@ struct TempDirGuard {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }
+};
+
+class RecordingCloudSpeechClient final : public dyslexia_reader::ICloudSpeechClient {
+public:
+    dyslexia_reader::CloudSpeechResult synthesize(
+        const dyslexia_reader::CloudSpeechRequest& request) override {
+        requests.push_back(request);
+        // 250 ms of silent, mono PCM at 16 kHz, with a standard WAV header.
+        std::vector<std::uint8_t> bytes{
+            'R','I','F','F', 0x64,0x1f,0,0, 'W','A','V','E',
+            'f','m','t',' ', 16,0,0,0, 1,0,1,0, 0x80,0x3e,0,0,
+            0,0x7d,0,0, 2,0,16,0, 'd','a','t','a', 0x40,0x1f,0,0};
+        bytes.resize(44 + 8000);
+        return {{{"audio/wav", std::move(bytes)}},
+                {{dyslexia_reader::SpeechMarkKind::Word, {0, 1}, 30}}, true, false};
+    }
+
+    std::vector<dyslexia_reader::CloudSpeechRequest> requests;
 };
 
 }  // namespace
@@ -65,7 +88,7 @@ int main() {
         CHECK(json.find("\"speed\":1.25") != std::string::npos);
         CHECK(json.find("\"language\":\"en-GB\"") != std::string::npos);
 
-        req.voiceId = "ro-RO-Wavenet-A";
+        req.voiceId = "ro-RO-Wavenet-B";
         const std::string roJson =
             WindowsCloudSpeechClient::build_synthesize_request_json(req);
         CHECK(roJson.find("\"language\":\"ro-RO\"") != std::string::npos);
@@ -197,6 +220,54 @@ int main() {
             }
         }
         CHECK(binFiles == 1);
+    }
+
+    // The cloud engine uses only the supplied audio. The selected word inherits
+    // the voice of its source sentence and its mark points back into that document.
+    {
+        auto client = std::make_shared<RecordingCloudSpeechClient>();
+        std::mutex mutex;
+        std::condition_variable received;
+        std::vector<SpeechEvent> events;
+        WindowsSpeechEngine cloudEngine(client);
+        const auto voices = cloudEngine.voices();
+        CHECK(voices.size() == 3);
+        CHECK(voices[2].id == "auto:en+ro");
+
+        const std::u16string text = u"Apas\u0103 \u201ESave as PDF\u201D \u0219i cite\u0219te cartea.";
+        const auto start = static_cast<TextOffset>(text.find(u"cartea"));
+        const auto play = [&](std::optional<TextRange> range) {
+            events.clear();
+            client->requests.clear();
+            cloudEngine.start({text, range, "auto:en+ro", 1.0F}, [&](const SpeechEvent& event) {
+                std::lock_guard<std::mutex> lock(mutex);
+                events.push_back(event);
+                received.notify_one();
+            });
+            std::unique_lock<std::mutex> lock(mutex);
+            CHECK(received.wait_for(lock, std::chrono::seconds(15), [&] {
+                return !events.empty() && (events.back().kind == SpeechEventKind::Completed ||
+                                           events.back().kind == SpeechEventKind::Failed);
+            }));
+            if (events.back().kind == SpeechEventKind::Failed) {
+                std::cerr << events.back().message << '\n';
+            }
+            CHECK(events.back().kind == SpeechEventKind::Completed);
+        };
+        play(TextRange{start, 6});
+        CHECK(client->requests.size() == 1);
+        CHECK(client->requests[0].text == u"cartea");
+        CHECK(client->requests[0].voiceId == "ro-RO-Wavenet-B");
+        CHECK(std::any_of(events.begin(), events.end(), [&](const SpeechEvent& event) {
+            return event.mark && event.mark->text.start == start;
+        }));
+
+        play(std::nullopt);
+        CHECK(client->requests.size() == 3);
+        CHECK(client->requests[0].voiceId == "ro-RO-Wavenet-B");
+        CHECK(client->requests[1].voiceId == "en-US-Neural2-F");
+        CHECK(client->requests[2].voiceId == "ro-RO-Wavenet-B");
+        CHECK(client->requests[1].text == u"\u201ESave as PDF\u201D");
     }
 
     return 0;

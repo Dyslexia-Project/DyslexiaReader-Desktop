@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cwchar>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -25,6 +27,12 @@
 
 namespace dyslexia_reader::windows {
 namespace {
+
+constexpr char kBilingualVoice[] = "auto:en+ro";
+constexpr char kEnglishCloudVoice[] = "en-US-Neural2-F";
+constexpr char kRomanianCloudVoice[] = "ro-RO-Wavenet-B";
+constexpr char kEnglishCloudLabel[] = "English (Cloud)";
+constexpr char kRomanianCloudLabel[] = "Romanian (Cloud)";
 
 class ApartmentScope final {
 public:
@@ -127,7 +135,8 @@ bool detect_sentence_is_romanian(std::u16string_view sentence, bool defaultRo) {
             "from", "your", "reading", "screen", "voice", "language",
             "help", "mode", "focus", "window", "to", "of", "you", "can",
             "click", "press", "when", "try", "now", "welcome", "switch",
-            "text", "page", "any", "between", "automatically", "symbols"};
+            "text", "page", "any", "between", "automatically", "symbols",
+            "save", "open", "file", "settings"};
         if (kRoWords.count(w) > 0) roScore += 2;
         if (kEnWords.count(w) > 0) enScore += 2;
     };
@@ -194,7 +203,16 @@ void append_mapped_segment_to_ssml(BuiltSsml& out, std::u16string_view fullText,
     };
 
     for (std::size_t i = segStart; i < segEnd; ++i) {
-        const char16_t ch = fullText[i];
+        char16_t ch = fullText[i];
+        if (isRo) {
+            switch (ch) {
+            case u'\u015E': ch = u'\u0218'; break;
+            case u'\u015F': ch = u'\u0219'; break;
+            case u'\u0162': ch = u'\u021A'; break;
+            case u'\u0163': ch = u'\u021B'; break;
+            default: break;
+            }
+        }
         const TextOffset ssmlPos = static_cast<TextOffset>(out.xml.size());
         const TextOffset origPos = static_cast<TextOffset>(i);
 
@@ -250,34 +268,12 @@ void append_mapped_segment_to_ssml(BuiltSsml& out, std::u16string_view fullText,
     }
 }
 
-BuiltSsml build_symbol_and_bilingual_ssml(
-    std::u16string_view text,
-    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& primaryVoice,
-    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& enVoice,
-    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& roVoice,
-    bool bilingualAuto) {
-    BuiltSsml out;
-    out.xml.reserve(text.size() * 2 + 256);
-
-    const bool primaryIsRo =
-        primaryVoice && is_locale_prefix(primaryVoice.Language(), L"ro");
-    const std::wstring rootLang =
-        primaryVoice ? escape_xml_attr(primaryVoice.Language()) : L"en-US";
-    out.xml += L"<speak version=\"1.0\" "
-               L"xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"";
-    out.xml += rootLang;
-    out.xml += L"\">";
-
-    if (!bilingualAuto) {
-        append_mapped_segment_to_ssml(out, text, 0, text.size(), primaryIsRo);
-        out.xml += L"</speak>";
-        return out;
-    }
-
-    // Split by sentence/newline boundaries so mixed EN + RO passages switch
-    // seamlessly between the installed English and Romanian voices.
+template <typename AppendVoice>
+void for_each_language_span(std::u16string_view text, bool defaultRo,
+                            bool switchQuotedPhrases, AppendVoice appendVoice) {
+    // Choose a voice at sentence boundaries, with separate detection for quoted phrases.
     std::size_t segStart = 0;
-    bool prevIsRo = primaryIsRo;
+    bool prevIsRo = defaultRo;
     for (std::size_t i = 0; i < text.size(); ++i) {
         const char16_t ch = text[i];
         const bool isBreak =
@@ -291,26 +287,120 @@ BuiltSsml build_symbol_and_bilingual_ssml(
         const std::size_t segEnd = i + 1;
         const std::u16string_view slice =
             text.substr(segStart, segEnd - segStart);
-        const bool segIsRo = detect_sentence_is_romanian(slice, prevIsRo);
+
+        std::vector<std::pair<std::size_t, std::size_t>> quotes;
+        std::u16string unquoted;
+        std::size_t cursor = 0;
+        constexpr std::u16string_view openingQuotes = u"\"\u201E\u201C\u00AB";
+        constexpr std::u16string_view closingQuotes = u"\"\u201D\u201D\u00BB";
+        if (switchQuotedPhrases) {
+            for (auto open = slice.find_first_of(openingQuotes); open != slice.npos;
+                 open = slice.find_first_of(openingQuotes, cursor)) {
+                const auto quoteType = openingQuotes.find(slice[open]);
+                const auto close = slice.find(closingQuotes[quoteType], open + 1);
+                if (close == slice.npos) {
+                    break;
+                }
+                unquoted.append(slice.substr(cursor, open - cursor));
+                unquoted.push_back(u' ');
+                quotes.emplace_back(open, close + 1);
+                cursor = close + 1;
+            }
+        }
+        bool segIsRo = detect_sentence_is_romanian(slice, prevIsRo);
+        if (!quotes.empty()) {
+            unquoted.append(slice.substr(cursor));
+            segIsRo = detect_sentence_is_romanian(unquoted, segIsRo);
+        }
         prevIsRo = segIsRo;
 
-        const auto& voiceToUse =
-            segIsRo ? (roVoice ? roVoice : primaryVoice)
-                    : (enVoice ? enVoice : primaryVoice);
-        if (voiceToUse) {
-            out.xml += L"<voice name=\"";
-            out.xml += escape_xml_attr(voiceToUse.DisplayName());
-            out.xml += L"\">";
-            append_mapped_segment_to_ssml(out, text, segStart, segEnd, segIsRo);
-            out.xml += L"</voice>";
-        } else {
-            append_mapped_segment_to_ssml(out, text, segStart, segEnd, segIsRo);
+        std::size_t voiceStart = segStart;
+        for (const auto& [open, end] : quotes) {
+            const auto phrase = slice.substr(open + 1, end - open - 2);
+            const bool phraseIsRo = detect_sentence_is_romanian(phrase, segIsRo);
+            if (phraseIsRo != segIsRo) {
+                appendVoice(voiceStart, segStart + open, segIsRo);
+                appendVoice(segStart + open, segStart + end, phraseIsRo);
+                voiceStart = segStart + end;
+            }
         }
+        appendVoice(voiceStart, segEnd, segIsRo);
         segStart = segEnd;
+    }
+}
+
+BuiltSsml build_symbol_and_bilingual_ssml(
+    std::u16string_view text,
+    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& primaryVoice,
+    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& enVoice,
+    const winrt::Windows::Media::SpeechSynthesis::VoiceInformation& roVoice,
+    bool bilingualAuto) {
+    BuiltSsml out;
+    out.xml.reserve(text.size() * 2 + 256);
+    const bool primaryIsRo =
+        primaryVoice && is_locale_prefix(primaryVoice.Language(), L"ro");
+    out.xml += L"<speak version=\"1.0\" "
+               L"xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"";
+    out.xml += primaryVoice ? escape_xml_attr(primaryVoice.Language()) : L"en-US";
+    out.xml += L"\">";
+
+    if (bilingualAuto) {
+        for_each_language_span(text, primaryIsRo, enVoice && roVoice,
+            [&](std::size_t start, std::size_t end, bool isRo) {
+                if (start == end) {
+                    return;
+                }
+                const auto& voice = isRo ? roVoice : enVoice;
+                const auto& voiceToUse = voice ? voice : primaryVoice;
+                if (voiceToUse) {
+                    out.xml += L"<voice name=\"";
+                    out.xml += escape_xml_attr(voiceToUse.DisplayName());
+                    // WinRT can keep the root language when only the voice name changes.
+                    out.xml += L"\" xml:lang=\"";
+                    out.xml += escape_xml_attr(voiceToUse.Language());
+                    out.xml += L"\">";
+                }
+                append_mapped_segment_to_ssml(out, text, start, end, isRo);
+                if (voiceToUse) {
+                    out.xml += L"</voice>";
+                }
+            });
+    } else {
+        append_mapped_segment_to_ssml(out, text, 0, text.size(), primaryIsRo);
     }
 
     out.xml += L"</speak>";
     return out;
+}
+
+std::size_t cloud_clip_end(std::u16string_view text, std::size_t start,
+                           std::size_t end) {
+    // Reserve room for XML escaping and the backend's word and sentence marks.
+    constexpr std::size_t ssmlBudget = 4700;
+    std::size_t bytes = 100;
+    std::size_t lastSpace = start;
+    std::size_t i = start;
+    while (i < end) {
+        const char16_t ch = text[i];
+        const bool pair = ch >= 0xD800 && ch <= 0xDBFF && i + 1 < end &&
+                          text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF;
+        const bool plainWordChar = (ch >= u'a' && ch <= u'z') ||
+                                   (ch >= u'A' && ch <= u'Z') ||
+                                   (ch >= u'0' && ch <= u'9');
+        bytes += plainWordChar ? 1 : 30;
+        if (ch == u'.' || ch == u'!' || ch == u'?' || ch == u'\r' ||
+            ch == u'\n' || ch == u'&' || ch == u'%') {
+            bytes += 24;
+        }
+        if (bytes > ssmlBudget || i - start + (pair ? 2 : 1) > 2500) {
+            return lastSpace > start ? lastSpace : i;
+        }
+        i += pair ? 2 : 1;
+        if (ch == u' ' || ch == u'\r' || ch == u'\n' || ch == u'\t') {
+            lastSpace = i;
+        }
+    }
+    return end;
 }
 
 std::optional<TextRange> map_ssml_range_to_original(
@@ -360,6 +450,9 @@ std::optional<TextRange> map_ssml_range_to_original(
 class WindowsSpeechEngine::Impl final
     : public std::enable_shared_from_this<WindowsSpeechEngine::Impl> {
 public:
+    explicit Impl(std::shared_ptr<ICloudSpeechClient> cloudClient = {})
+        : cloudClient_(std::move(cloudClient)) {}
+
     void shutdown() {
         stop();
         std::lock_guard<std::mutex> workerLock(workerMutex_);
@@ -417,6 +510,14 @@ public:
 
         auto self = shared_from_this();
         try {
+            if (cloudClient_) {
+                // A cloud request may still be in flight after Stop. Its generation
+                // prevents it from publishing audio into the next playback session.
+                std::thread([self = std::move(self), request, generation]() {
+                    self->synthesize_cloud(request, generation);
+                }).detach();
+                return;
+            }
             worker_ = std::thread(
                 [self = std::move(self), text = std::move(text), baseOffset,
                  voiceId = request.voiceId, generation]() mutable {
@@ -432,6 +533,8 @@ public:
                     error.what());
         }
     }
+
+    bool uses_cloud() const { return static_cast<bool>(cloudClient_); }
 
     void pause() {
         ApartmentScope apartment;
@@ -551,6 +654,142 @@ private:
     using MediaCueEventArgs =
         winrt::Windows::Media::Core::MediaCueEventArgs;
     using SpeechCue = winrt::Windows::Media::Core::SpeechCue;
+    using MediaPlaybackList = winrt::Windows::Media::Playback::MediaPlaybackList;
+
+    MediaPlaybackItem cloud_item(const AudioChunk& audio,
+                                 std::vector<SpeechMark> marks,
+                                 std::uint64_t generation) {
+        using namespace winrt::Windows::Media::Core;
+        using namespace winrt::Windows::Storage::Streams;
+
+        InMemoryRandomAccessStream stream;
+        DataWriter writer(stream.GetOutputStreamAt(0));
+        writer.WriteBytes(audio.bytes);
+        writer.StoreAsync().get();
+        writer.DetachStream();
+        auto source = MediaSource::CreateFromStream(stream, winrt::to_hstring(audio.mediaType));
+        if (marks.empty()) {
+            return MediaPlaybackItem(source);
+        }
+
+        TimedMetadataTrack track(L"CloudSpeech", L"", TimedMetadataKind::Data);
+        for (std::size_t i = 0; i < marks.size(); ++i) {
+            DataCue cue;
+            cue.Id(winrt::to_hstring(i));
+            cue.StartTime(std::chrono::milliseconds(marks[i].timeMilliseconds));
+            cue.Duration(std::chrono::milliseconds(100));
+            DataWriter cueWriter;
+            cueWriter.WriteUInt32(static_cast<std::uint32_t>(i));
+            cue.Data(cueWriter.DetachBuffer());
+            track.AddCue(cue);
+        }
+        const auto weak = weak_from_this();
+        track.CueEntered([weak, marks = std::move(marks), generation](
+                             const TimedMetadataTrack&, const MediaCueEventArgs& args) {
+            if (const auto self = weak.lock()) {
+                const auto index = std::wcstoul(args.Cue().Id().c_str(), nullptr, 10);
+                if (index < marks.size()) {
+                    self->emit(generation, {SpeechEventKind::MarkReached, marks[index], {}});
+                }
+            }
+        });
+        source.ExternalTimedMetadataTracks().Append(track);
+        MediaPlaybackItem item(source);
+        item.TimedMetadataTracks().SetPresentationMode(
+            0, winrt::Windows::Media::Playback::TimedMetadataTrackPresentationMode::ApplicationPresented);
+        return item;
+    }
+
+    void synthesize_cloud(const SpeechRequest& request, std::uint64_t generation) {
+        try {
+            ApartmentScope apartment;
+            const auto start = request.selection ? request.selection->start : 0;
+            const auto end = request.selection ? start + request.selection->length : request.text.size();
+            struct VoiceSpan {
+                std::size_t start;
+                std::size_t end;
+                bool romanian;
+            };
+            std::vector<VoiceSpan> spans;
+            if (request.voiceId == kBilingualVoice) {
+                // Classify the document for context, then send only the selected range.
+                const bool defaultRo = detect_sentence_is_romanian(request.text, false);
+                for_each_language_span(request.text, defaultRo, true,
+                    [&](std::size_t lo, std::size_t hi, bool romanian) {
+                        lo = std::max(lo, static_cast<std::size_t>(start));
+                        hi = std::min(hi, end);
+                        if (lo < hi) {
+                            if (!spans.empty() && spans.back().romanian == romanian) {
+                                spans.back().end = hi;
+                            } else {
+                                spans.push_back({lo, hi, romanian});
+                            }
+                        }
+                    });
+            } else if (request.voiceId == kRomanianCloudVoice || request.voiceId == kEnglishCloudVoice) {
+                spans.push_back({start, end, request.voiceId == kRomanianCloudVoice});
+            } else {
+                throw ReaderError(ReaderErrorCode::SpeechUnavailable, "Select a cloud speech voice");
+            }
+
+            MediaPlaybackList playlist;
+            std::vector<std::string> voiceLabels;
+            for (const auto& span : spans) {
+                for (auto pos = span.start; pos < span.end;) {
+                    if (!is_current(generation)) {
+                        return;
+                    }
+                    const auto next = cloud_clip_end(request.text, pos, span.end);
+                    const auto text = request.text.substr(pos, next - pos);
+                    if (text.find_first_not_of(u" \t\r\n") == std::u16string::npos) {
+                        pos = next;
+                        continue;
+                    }
+                    auto result = cloudClient_->synthesize({text, std::nullopt,
+                        span.romanian ? kRomanianCloudVoice : kEnglishCloudVoice, 1.0F});
+                    if (!is_current(generation)) {
+                        return;
+                    }
+                    if (result.chunks.size() != 1 || result.chunks.front().bytes.empty()) {
+                        throw ReaderError(ReaderErrorCode::SpeechUnavailable,
+                                          "The platform did not return a playable cloud audio clip");
+                    }
+                    auto& marks = result.marks;
+                    marks.erase(std::remove_if(marks.begin(), marks.end(), [&](const SpeechMark& mark) {
+                        return mark.kind == SpeechMarkKind::Word ? !result.wordTimingReliable
+                                                                 : !result.sentenceTimingReliable;
+                    }), marks.end());
+                    for (auto& mark : marks) {
+                        mark.text.start += static_cast<TextOffset>(pos);
+                    }
+                    playlist.Items().Append(cloud_item(result.chunks.front(), std::move(marks), generation));
+                    voiceLabels.emplace_back(span.romanian ? kRomanianCloudLabel : kEnglishCloudLabel);
+                    pos = next;
+                }
+            }
+            if (voiceLabels.empty()) {
+                throw ReaderError(ReaderErrorCode::SpeechUnavailable, "There is no text to read");
+            }
+            const auto weak = weak_from_this();
+            playlist.CurrentItemChanged([weak, voiceLabels = std::move(voiceLabels), generation](
+                                            const MediaPlaybackList& list, const auto&) {
+                const auto index = list.CurrentItemIndex();
+                if (const auto self = weak.lock(); self && index < voiceLabels.size()) {
+                    self->emit(generation, {SpeechEventKind::VoiceChanged, std::nullopt, voiceLabels[index]});
+                }
+            });
+            playlist.ItemFailed([weak, generation](const MediaPlaybackList&, const auto&) {
+                if (const auto self = weak.lock()) {
+                    self->fail(generation, "Windows could not play the cloud audio clip");
+                }
+            });
+            play_source(playlist, generation);
+        } catch (const winrt::hresult_error& error) {
+            fail(generation, hresult_message(error));
+        } catch (const std::exception& error) {
+            fail(generation, error.what());
+        }
+    }
 
     void synthesize(std::u16string text, TextOffset baseOffset,
                     const std::string& voiceId, std::uint64_t generation) {
@@ -630,6 +869,15 @@ private:
                 }
                 // Fallback gracefully to plain text synthesis if a voice driver
                 // does not accept SSML voice switching or <sub> tags.
+                if (bilingualAuto) {
+                    const bool defaultRo = selectedVoice &&
+                        is_locale_prefix(selectedVoice.Language(), L"ro");
+                    const auto& fallbackVoice = detect_sentence_is_romanian(text, defaultRo)
+                        ? roVoice : enVoice;
+                    if (fallbackVoice) {
+                        synthesizer.Voice(fallbackVoice);
+                    }
+                }
                 const auto input = winrt::hstring(
                     reinterpret_cast<const wchar_t*>(text.data()),
                     static_cast<winrt::hstring::size_type>(text.size()));
@@ -661,34 +909,7 @@ private:
                 item, baseOffset, static_cast<TextOffset>(text.size()),
                 std::move(ssmlSpans), generation);
 
-            MediaPlayer player;
-            player.AutoPlay(false);
-            const auto weak = weak_from_this();
-            player.MediaEnded(
-                [weak, generation](const MediaPlayer&, const auto&) {
-                    if (const auto self = weak.lock()) {
-                        self->complete(generation);
-                    }
-                });
-            player.MediaFailed(
-                [weak, generation](const MediaPlayer&, const auto& args) {
-                    if (const auto self = weak.lock()) {
-                        self->fail(generation,
-                                   winrt::to_string(args.ErrorMessage()));
-                    }
-                });
-
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!is_current(generation)) {
-                    return;
-                }
-                player_ = player;
-                player.Source(item);
-                player.PlaybackSession().PlaybackRate(rate_);
-                player.Play();
-            }
-            emit(generation, {SpeechEventKind::Started, std::nullopt, {}});
+            play_source(item, generation);
         } catch (const ReaderError& error) {
             fail(generation, error.what());
         } catch (const winrt::hresult_error& error) {
@@ -699,6 +920,34 @@ private:
         } catch (const std::exception& error) {
             fail(generation, error.what());
         }
+    }
+
+    void play_source(const winrt::Windows::Media::Playback::IMediaPlaybackSource& source,
+                     std::uint64_t generation) {
+        MediaPlayer player;
+        player.AutoPlay(false);
+        const auto weak = weak_from_this();
+        player.MediaEnded([weak, generation](const MediaPlayer&, const auto&) {
+            if (const auto self = weak.lock()) {
+                self->complete(generation);
+            }
+        });
+        player.MediaFailed([weak, generation](const MediaPlayer&, const auto& args) {
+            if (const auto self = weak.lock()) {
+                self->fail(generation, winrt::to_string(args.ErrorMessage()));
+            }
+        });
+        player.Source(source);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!is_current(generation) || !active_) {
+                return;
+            }
+            player_ = player;
+            player.PlaybackSession().PlaybackRate(rate_);
+            player.Play();
+        }
+        emit(generation, {SpeechEventKind::Started, std::nullopt, {}});
     }
 
     void register_timing_tracks(
@@ -844,7 +1093,7 @@ private:
     void complete(std::uint64_t generation) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!is_current(generation)) {
+            if (!is_current(generation) || !active_) {
                 return;
             }
             active_ = false;
@@ -855,7 +1104,7 @@ private:
     void fail(std::uint64_t generation, const std::string& message) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!is_current(generation)) {
+            if (!is_current(generation) || !active_) {
                 return;
             }
             active_ = false;
@@ -863,6 +1112,7 @@ private:
         emit(generation, {SpeechEventKind::Failed, std::nullopt, message});
     }
 
+    const std::shared_ptr<ICloudSpeechClient> cloudClient_;
     mutable std::mutex mutex_;
     std::mutex workerMutex_;
     std::thread worker_;
@@ -878,11 +1128,19 @@ private:
 
 WindowsSpeechEngine::WindowsSpeechEngine() : impl_(std::make_shared<Impl>()) {}
 
+WindowsSpeechEngine::WindowsSpeechEngine(std::shared_ptr<ICloudSpeechClient> cloudClient)
+    : impl_(std::make_shared<Impl>(std::move(cloudClient))) {}
+
 WindowsSpeechEngine::~WindowsSpeechEngine() {
     impl_->shutdown();
 }
 
 std::vector<VoiceInfo> WindowsSpeechEngine::voices() const {
+    if (impl_->uses_cloud()) {
+        return {{kEnglishCloudVoice, kEnglishCloudLabel, "en-US"},
+                {kRomanianCloudVoice, kRomanianCloudLabel, "ro-RO"},
+                {kBilingualVoice, "Bilingual Auto (Cloud)", "mul"}};
+    }
     try {
         ApartmentScope apartment;
         std::vector<VoiceInfo> result;

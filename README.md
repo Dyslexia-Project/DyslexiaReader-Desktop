@@ -1,10 +1,10 @@
 # Dyslexia Reader — Desktop
 
-A free, native desktop reading assistant that turns text captured from the screen into a customizable reading window, with local OCR and text-to-speech.
+A free, native desktop reading assistant that turns text captured from the screen into a customizable reading window, with local OCR and cloud text-to-speech.
 
 **Repository:** [DyslexiaApp](https://github.com/Dyslexia-Project/DyslexiaApp). The dashboard and backend are maintained in [DyslexiaPlatform](https://github.com/Dyslexia-Project/DyslexiaPlatform).
 
-**Status:** the C++ reader scaffold, bundled fonts, live typography/theme controls, visual reading aids, offline Windows speech controls, bimodal playback highlighting, and a provisional cloud speech client/cache are implemented. An experimental Linux capture/speech adapter and offline WebKitGTK reader shell are also available; the native Linux window target requires WebKitGTK 4.1 development files. The Windows-specific targets still require validation with the Windows SDK.
+**Status:** the C++ reader includes bundled fonts, live typography and theme controls, visual reading aids, and cloud speech playback with word and sentence highlighting. An experimental Linux capture/speech adapter and offline WebKitGTK reader shell are also available; the native Linux window target requires WebKitGTK 4.1 development files.
 
 ## Building the Windows prototype
 
@@ -22,21 +22,14 @@ The in-memory font loader uses `IDWriteFactory5` and requires Windows 10 build
 perform screen capture or OCR.
 
 The reader toolbar supports font family, font size, letter spacing, line height,
-Bionic emphasis, the interactive Reading Ruler, semantic color themes, local
+Bionic emphasis, the interactive Reading Ruler, semantic color themes, cloud
 voice selection, bimodal highlighting, Play/Pause, Stop, and speech speed.
-Local speech is synthesized off the UI thread; reliable Windows timed speech
-cues drive sentence tint and DirectWrite-bound word outlines. The highlighting
-control is independent of audio playback.
-The WinRT API does not expose a `SpeechBookmarkReached` event, so the adapter
-uses the documented word/sentence boundary metadata instead. Changes redraw the
-existing mock-fed text without repeating OCR. Native Windows compilation and
-visual behavior have not yet been validated on this Linux development host.
-The cloud client requires an HTTPS service base URL and an injected optional
-bearer-token provider. Its provisional request/response schema is
-`docs/contracts/cloud-speech-v1.schema.json`; the linked Spring Boot repository
-does not yet implement that endpoint, so server compatibility is unverified.
-The cloud client/cache are not yet wired to a reader-toolbar opt-in or playback
-path; cloud UI integration remains a follow-up.
+
+## Cloud speech setup
+
+Start the Dyslexia Platform backend with `GOOGLE_CLOUD_API_KEY` set in the backend environment. The desktop uses `http://localhost:8080` by default. Set `DYSLEXIA_PLATFORM_URL` before launching it to point at another backend. Remote endpoints use HTTPS.
+
+Choose **Bilingual Auto (Cloud)** to switch between Romanian and English, or choose either cloud voice to override detection. The reader sends the passage requested for playback to the backend and uses the returned audio and timestamps. Selecting a word uses the surrounding sentence to identify the language while sending only that word. Speech needs the configured backend and Google Cloud access. Windows voice packs are optional for the application.
 
 Windows remains the original first target; macOS support is planned after the Windows workflow is validated.
 
@@ -121,7 +114,7 @@ language models; OCR and reading at runtime are local.
 
 ## Free and independent
 
-The desktop app must remain useful without an account, subscription, or connection to our platform. Screen capture, local OCR, reading customization, local speech, and local settings belong to the free app.
+Screen capture, local OCR, reading customization, and local settings are available without a platform connection.
 
 The platform provides settings synchronization, account management, and cloud services. A platform outage, expired subscription, or sign-out must leave local functionality available.
 

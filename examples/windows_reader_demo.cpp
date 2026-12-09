@@ -6,6 +6,7 @@
 #include "dyslexia_reader/windows/profile_store.hpp"
 #include "dyslexia_reader/windows/screen_capturer.hpp"
 #include "dyslexia_reader/windows/speech_synthesizer.hpp"
+#include "dyslexia_reader/windows/cloud_speech_client.hpp"
 #include "dyslexia_reader/windows/tray_shell.hpp"
 #include "dyslexia_reader/windows/word_insights.hpp"
 
@@ -81,9 +82,8 @@ ReadingDocument build_welcome_document(
             u"Bilingual Mode (English & Rom\u00E2n\u0103) — Smart OCR & Speech.\n\n"
             u"This mode recognizes mixed English & Romanian text, diacritics (\u0103, \u00E2, \u00EE, \u0219, \u021B), "
             u"and symbols like &, %, @, and \u20AC.\n\n"
-            u"\u00CEn limba rom\u00E2n\u0103, cititorul pronun\u021B\u0103 simboluri precum & (\"și\"), "
-            u"60% / 40% Sidecar Dock \u0219i comut\u0103 automat vocea \u00EEntre englez\u0103 \u0219i rom\u00E2n\u0103 "
-            u"c\u00E2nd ai vocea Windows Rom\u00E2n\u0103 (Microsoft Andrei) instalat\u0103.\n\n"
+            u"Cititorul comut\u0103 automat vocile cloud \u00EEntre englez\u0103 \u0219i rom\u00E2n\u0103. "
+            u"Pentru redare, textul selectat este trimis serviciului de sintez\u0103 vocal\u0103.\n\n"
             u"Try pressing Play (Space) now, or capture any bilingual PDF & web page with Ctrl+Shift+R.");
     }
     if (language == ReaderLanguage::Romanian) {
@@ -1522,7 +1522,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         FontResourceLoader fontLoader(instance);
         std::unique_ptr<WindowsSpeechEngine> speechEngine;
         try {
-            speechEngine = std::make_unique<WindowsSpeechEngine>();
+            speechEngine = std::make_unique<WindowsSpeechEngine>(
+                std::make_shared<WindowsCloudSpeechClient>(
+                    WindowsPlatformProfileClient::default_platform_base_url()));
         } catch (const std::exception& error) {
             OutputDebugStringA("Speech engine initialization warning: ");
             OutputDebugStringA(error.what());
