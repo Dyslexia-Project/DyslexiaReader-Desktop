@@ -2,6 +2,9 @@
 #include "dyslexia_reader/windows/cloud_speech_client.hpp"
 #include "dyslexia_reader/windows/speech_synthesizer.hpp"
 
+#include <windows.h>
+#include <mmdeviceapi.h>
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +24,25 @@
     } while (false)
 
 namespace {
+
+HRESULT default_audio_endpoint_status() {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) {
+        return initialized;
+    }
+    IMMDeviceEnumerator* enumerator = nullptr;
+    HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                      __uuidof(IMMDeviceEnumerator),
+                                      reinterpret_cast<void**>(&enumerator));
+    if (SUCCEEDED(result)) {
+        IMMDevice* device = nullptr;
+        result = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+        if (device) device->Release();
+        enumerator->Release();
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return result;
+}
 
 struct TempDirGuard {
     std::filesystem::path dir;
@@ -50,7 +72,7 @@ public:
 
 }  // namespace
 
-int main() {
+int run_contract_and_cache_tests() {
     using namespace dyslexia_reader;
     using namespace dyslexia_reader::windows;
     namespace fs = std::filesystem;
@@ -220,6 +242,31 @@ int main() {
             }
         }
         CHECK(binFiles == 1);
+    }
+
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    using namespace dyslexia_reader;
+    using namespace dyslexia_reader::windows;
+
+    const bool playbackOnly = argc == 2 && std::string(argv[1]) == "--playback";
+    if (argc > 1 && !playbackOnly) {
+        std::cerr << "Usage: windows_cloud_speech_smoke [--playback]\n";
+        return 1;
+    }
+    if (!playbackOnly) return run_contract_and_cache_tests();
+
+    const HRESULT endpointStatus = default_audio_endpoint_status();
+    if (endpointStatus == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        std::cout << "SKIP: no default Windows audio output device is available\n";
+        return 77;
+    }
+    if (FAILED(endpointStatus)) {
+        std::cerr << "Could not query the default audio endpoint: "
+                  << std::hex << endpointStatus << std::dec << '\n';
+        return 1;
     }
 
     // The cloud engine uses only the supplied audio. The selected word inherits
