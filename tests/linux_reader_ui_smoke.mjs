@@ -81,4 +81,57 @@ assert.throws(() => ui.validateProfile({
   fontFamily: "untrusted-font"
 }), /Unsupported reading profile/u);
 
+// The shared UI's macOS action dispatcher uses only the native bridge and
+// passes clipboard/file contents through the same safe document renderer.
+const calls = [];
+const imported = [];
+const statuses = [];
+let selectedPath = "";
+let chosenPath = "/tmp/română.txt";
+let failClipboard = false;
+let releaseCapture;
+const action = ui.createMacAction({
+  bridge: async (name, payload) => {
+    calls.push([name, payload]);
+    if (name === "reader-read-clipboard") {
+      if (failClipboard) throw new Error("Clipboard does not contain text");
+      return { text: "Română: șțăâî", reconstructedWords: [] };
+    }
+    if (name === "reader-choose-file") return { path: chosenPath };
+    if (name === "reader-open-file") return { text: "Local file", reconstructedWords: [] };
+    if (name === "reader-show-window") return {};
+    throw new Error("Unexpected bridge command");
+  },
+  captureText: () => new Promise(resolve => { releaseCapture = resolve; }),
+  setDocument: value => imported.push(value),
+  setStatus: value => statuses.push(value),
+  setPath: value => { selectedPath = value; }
+});
+await action("clipboard");
+assert.equal(imported.at(-1).text, "Română: șțăâî");
+await action("open");
+assert.equal(selectedPath, chosenPath);
+assert.equal(calls.at(-1)[0], "reader-open-file");
+assert.equal(calls.at(-1)[1].mode, "offline-local");
+assert.equal(imported.at(-1).text, "Local file");
+chosenPath = "";
+await action("open");
+assert.equal(calls.at(-1)[0], "reader-choose-file");
+const capture = action("capture");
+const count = calls.length;
+await action("clipboard");
+assert.equal(calls.length, count);
+assert.match(statuses.at(-1), /in progress/u);
+releaseCapture();
+await capture;
+assert.equal(calls.at(-1)[0], "reader-show-window");
+failClipboard = true;
+const beforeError = imported.length;
+await action("clipboard");
+assert.equal(imported.length, beforeError);
+assert.match(statuses.at(-1), /Clipboard does not contain text/u);
+const beforeUnknown = calls.length;
+await action("unknown");
+assert.equal(calls.length, beforeUnknown);
+
 console.log("linux_reader_ui_smoke: all checks passed");

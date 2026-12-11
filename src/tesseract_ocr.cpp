@@ -26,6 +26,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace DyslexiaReader::detail {
@@ -41,6 +43,16 @@ std::filesystem::path executable_directory() {
     }
     return std::filesystem::path(std::wstring(buffer.data(), written))
         .parent_path();
+}
+#elif defined(__APPLE__)
+std::filesystem::path executable_directory() {
+    std::uint32_t size = 0;
+    char small[1];
+    size = sizeof(small);
+    if (_NSGetExecutablePath(small, &size) == 0) return {};
+    std::vector<char> buffer(size);
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
+    return std::filesystem::path(buffer.data()).parent_path();
 }
 #endif
 
@@ -68,6 +80,12 @@ std::vector<std::string> tessdata_candidates() {
     if (!exeDir.empty()) {
         addIfValid(exeDir / "tessdata");
         addIfValid(exeDir.parent_path() / "tessdata");
+    }
+#elif defined(__APPLE__)
+    const fs::path exeDir = executable_directory();
+    if (!exeDir.empty()) {
+        addIfValid(exeDir.parent_path() / "Resources" / "tessdata");
+        addIfValid(exeDir / "tessdata");
     }
 #endif
     addIfValid(fs::path(".") / "tessdata");

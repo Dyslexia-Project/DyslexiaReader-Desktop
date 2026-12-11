@@ -189,6 +189,43 @@
     return response.result;
   }
 
+  function createMacAction({ bridge, captureText, setDocument, setStatus, setPath }) {
+    let nativeActionBusy = false;
+    return async (action) => {
+      if (!["capture", "clipboard", "open"].includes(action)) return;
+      if (nativeActionBusy) {
+        setStatus("Another reader action is in progress.");
+        return;
+      }
+      nativeActionBusy = true;
+      try {
+        if (action === "capture") {
+          await captureText();
+          await bridge("reader-show-window");
+        } else if (action === "clipboard") {
+          const result = await bridge("reader-read-clipboard");
+          setDocument(result);
+          setStatus("Clipboard text is ready to read.");
+        } else {
+          const chosen = await bridge(COMMANDS.chooseFile);
+          if (!chosen.path) return;
+          setPath(chosen.path);
+          setStatus("Opening local file…");
+          const result = await bridge(COMMANDS.openFile, {
+            path: chosen.path,
+            mode: "offline-local"
+          });
+          setDocument(result);
+          setStatus("Local file text is ready to read.");
+        }
+      } catch (error) {
+        setStatus(error.message);
+      } finally {
+        nativeActionBusy = false;
+      }
+    };
+  }
+
   function initialize() {
     const byId = (id) => document.getElementById(id);
     const controls = {
@@ -219,6 +256,7 @@
     let renderedMarkup = null;
     let reconstructedWords = [];
     let activeHighlights = { sentence: null, word: null };
+    let spokenText = null;
     let speechCapabilities = { wordTiming: false, sentenceTiming: false };
     const syncStatus = byId("sync-status");
 
@@ -240,9 +278,16 @@
       content.setAttribute("aria-label", text || "Editable reading text");
       updateEmptyState();
     };
+    const stopIfTextChanged = (text) => {
+      if (spokenText !== null && spokenText !== text) {
+        spokenText = null;
+        bridge(COMMANDS.speechStop).catch((error) => setStatus(error.message));
+      }
+    };
     const setDocument = (nextDocument) => {
       const text = typeof nextDocument?.text === "string"
         ? nextDocument.text : "";
+      stopIfTextChanged(text);
       reconstructedWords = Array.isArray(nextDocument?.reconstructedWords)
         ? nextDocument.reconstructedWords : [];
       activeHighlights = { sentence: null, word: null };
@@ -339,6 +384,7 @@
       controls.fontSizeValue.value = `${controls.fontSize.value} pt`;
     });
     content.addEventListener("input", () => {
+      stopIfTextChanged(content.textContent);
       reconstructedWords = [];
       activeHighlights = { sentence: null, word: null };
       renderedMarkup = null;
@@ -365,7 +411,7 @@
       }
     });
 
-    byId("capture-button").addEventListener("click", async () => {
+    const captureText = async () => {
       setStatus("Select a screen region…");
       try {
         const result = await bridge(COMMANDS.capture);
@@ -378,7 +424,8 @@
       } catch (error) {
         setStatus(error.message);
       }
-    });
+    };
+    byId("capture-button").addEventListener("click", captureText);
     byId("open-image-button").addEventListener("click", async () => {
       const path = byId("file-path").value.trim();
       if (!path) {
@@ -407,6 +454,12 @@
       } catch (error) {
         setStatus(error.message);
       }
+    });
+    // Native macOS menu/shortcuts call this entry point. Linux keeps its
+    // existing button handlers and bridge commands.
+    window.DyslexiaMacAction = createMacAction({
+      bridge, captureText, setDocument, setStatus,
+      setPath: (path) => { byId("file-path").value = path; }
     });
     byId("cloud-extract-button").addEventListener("click", async () => {
       const path = byId("file-path").value.trim();
@@ -478,20 +531,21 @@
       }
     });
     byId("play-button").addEventListener("click", async () => {
-      const text = content.textContent.trim();
-      if (!text) {
+      const text = content.textContent;
+      if (!text.trim()) {
         setStatus("Enter or capture text before starting speech.");
         return;
       }
       try {
+        spokenText = text;
         await bridge(COMMANDS.speechStart, {
           text,
           voiceId: byId("voice-select").value,
           rate: Number(byId("speech-rate").value)
         });
-        setStatus(speechCapabilities.wordTiming
-          ? "Speech playback started with synchronized highlighting."
-          : "Speech playback started; synchronized highlighting is unavailable.");
+        setStatus(byId("voice-select").value.startsWith("cloud:")
+          ? "Cloud speech requested. See speech status for progress."
+          : "Speech requested. See speech status for playback.");
       } catch (error) {
         setStatus(error.message);
       }
@@ -560,19 +614,27 @@
       let nextUpdateDelay = 500;
       try {
         const state = await bridge(COMMANDS.speechStatus);
-        activeHighlights = speechCapabilities.wordTiming &&
-          speechCapabilities.sentenceTiming
-          ? { sentence: state.sentence, word: state.word }
-          : { sentence: null, word: null };
+        const wordTiming = state.wordTiming ?? speechCapabilities.wordTiming;
+        const sentenceTiming = state.sentenceTiming ?? speechCapabilities.sentenceTiming;
+        const sameText = spokenText === content.textContent;
+        activeHighlights = {
+          sentence: sameText && sentenceTiming ? state.sentence : null,
+          word: sameText && wordTiming ? state.word : null
+        };
+        syncStatus.textContent = wordTiming && sentenceTiming
+          ? "Sentence and word timing are available."
+          : sentenceTiming ? "Sentence timing is available; word timing is unavailable."
+          : wordTiming ? "Word timing is available; sentence timing is unavailable."
+          : "Synchronized timing is unavailable.";
         renderContent();
-        const active = state.state === "playing" || state.state === "paused";
+        const active = state.state === "playing" || state.state === "paused" || state.state === "loading";
         if (state.state === "playing") {
           nextUpdateDelay = 100;
         }
         byId("pause-button").disabled = state.state !== "playing";
         byId("resume-button").disabled = state.state !== "paused";
         byId("stop-button").disabled = !active;
-        speechStatus.textContent = `Speech: ${state.state}`;
+        speechStatus.textContent = state.error ? `Speech: ${state.state} — ${state.error}` : `Speech: ${state.state}`;
       } catch (error) {
         speechStatus.textContent = error.message;
       }
@@ -589,7 +651,8 @@
     clamp,
     escapeHtml,
     renderDocumentMarkup,
-    validateProfile
+    validateProfile,
+    createMacAction
   });
 
   if (typeof document !== "undefined") {

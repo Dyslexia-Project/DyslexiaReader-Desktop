@@ -1,76 +1,111 @@
 #include "dyslexia_reader/ocr_service.hpp"
+#include "dyslexia_reader/common/utf.hpp"
+#include "dyslexia_reader/paragraph_rebuilder.hpp"
+#include "dyslexia_reader/tesseract_ocr_engine.hpp"
 
-#include <iostream>
-#include <cstdlib>
-#include <cstdio>
+#include <cerrno>
 #include <filesystem>
-#include <tesseract/baseapi.h>
-#if __has_include(<leptonica/allheaders.h>)
-#include <leptonica/allheaders.h>
-#elif __has_include(<allheaders.h>)
-#include <allheaders.h>
-#endif
+#include <spawn.h>
+#include <sys/wait.h>
+#include <vector>
+#include <stdlib.h>
+#include <unistd.h>
+
+extern char** environ;
 
 namespace DyslexiaReader {
+namespace {
+using dyslexia_reader::ReaderError;
+using dyslexia_reader::ReaderErrorCode;
 
-OcrService::OcrService() {}
-OcrService::~OcrService() {}
+// A fresh private directory for each capture; remove it on every exit path.
+class CaptureDirectory {
+public:
+    CaptureDirectory() {
+        auto pattern = (std::filesystem::temp_directory_path() /
+                        "dyslexia-capture-XXXXXX").string();
+        std::vector<char> buffer(pattern.begin(), pattern.end());
+        buffer.push_back('\0');
+        if (!mkdtemp(buffer.data())) {
+            throw ReaderError(ReaderErrorCode::CaptureFailed,
+                              "Could not create a private capture directory");
+        }
+        path_ = buffer.data();
+    }
+    ~CaptureDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+    }
+    CaptureDirectory(const CaptureDirectory&) = delete;
+    CaptureDirectory& operator=(const CaptureDirectory&) = delete;
+    std::filesystem::path image_path() const { return path_ / "selection.png"; }
+private:
+    std::filesystem::path path_;
+};
+
+bool capture_region(const std::filesystem::path& path) {
+    // Let macOS map the selection to its native backing pixels. Do not
+    // resample the Retina screenshot to logical point dimensions.
+    std::string destination = path.string();
+    char executable[] = "/usr/sbin/screencapture";
+    char interactive[] = "-i";
+    char silent[] = "-x";
+    char format[] = "-t";
+    char png[] = "png";
+    char* arguments[] = {executable, interactive, silent, format, png,
+                         destination.data(), nullptr};
+    pid_t pid{};
+    if (posix_spawn(&pid, executable, nullptr, nullptr, arguments, environ) != 0) {
+        throw ReaderError(ReaderErrorCode::CaptureFailed,
+                          "Could not start the macOS screen selection tool");
+    }
+    int status{};
+    pid_t result;
+    do { result = waitpid(pid, &status, 0); } while (result == -1 && errno == EINTR);
+    if (result == -1 || !WIFEXITED(status)) {
+        throw ReaderError(ReaderErrorCode::CaptureFailed, "Screen selection failed");
+    }
+    if (WEXITSTATUS(status) != 0) {
+        throw ReaderError(ReaderErrorCode::CaptureFailed,
+            "Screen selection canceled or failed. Check Screen Recording permission if needed.");
+    }
+    return std::filesystem::is_regular_file(path) &&
+           std::filesystem::file_size(path) > 0;
+}
+} // namespace
+
+OcrService::OcrService() = default;
+OcrService::~OcrService() = default;
 
 std::string OcrService::recognizeTextFromImage(const std::string& imagePath) {
-    tesseract::TessBaseAPI tess;
-
-    const char* datapath = nullptr;
-    if (std::filesystem::exists("./tessdata/eng.traineddata")) {
-        datapath = "./tessdata";
-    } else if (std::filesystem::exists("./build/tessdata/eng.traineddata")) {
-        datapath = "./build/tessdata";
-    } else if (std::filesystem::exists("/opt/homebrew/share/tessdata/eng.traineddata")) {
-        datapath = "/opt/homebrew/share/tessdata";
+    try {
+        return dyslexia_reader::common::utf16_to_utf8(
+            recognizeDocumentFromImage(imagePath).text);
+    } catch (const dyslexia_reader::ReaderError&) {
+        return {};
     }
-
-    if (tess.Init(datapath, "eng") != 0) {
-        if (datapath != nullptr && tess.Init(nullptr, "eng") != 0) {
-            std::cerr << "[OCR ERROR] Could not initialize Tesseract engine." << std::endl;
-            return "";
-        } else if (datapath == nullptr) {
-            std::cerr << "[OCR ERROR] Could not initialize Tesseract engine." << std::endl;
-            return "";
-        }
-    }
-
-    Pix* image = pixRead(imagePath.c_str());
-    if (!image) {
-        std::cerr << "[OCR ERROR] Could not open image: " << imagePath << std::endl;
-        tess.End();
-        return "";
-    }
-
-    tess.SetImage(image);
-    char* outText = tess.GetUTF8Text();
-    std::string extractedText = outText ? outText : "";
-
-    delete[] outText;
-    pixDestroy(&image);
-    tess.End();
-
-    return extractedText;
 }
 
 std::string OcrService::captureAndRecognizeText() {
-    std::cout << "\n[macOS SNIPPING TOOL] Select a region on your screen..." << std::endl;
-    std::string tempPath = "./temp_snippet.png";
-    
-    std::string captureCmd = "screencapture -i " + tempPath;
-    int res = std::system(captureCmd.c_str());
-
-    if (res != 0 || !std::filesystem::exists(tempPath)) {
-        std::cerr << "[SNIPPING TOOL] Screen capture cancelled or failed." << std::endl;
-        return "";
+    try {
+        return dyslexia_reader::common::utf16_to_utf8(
+            captureAndRecognizeDocument().text);
+    } catch (const dyslexia_reader::ReaderError&) {
+        return {};
     }
-
-    std::string text = recognizeTextFromImage(tempPath);
-    std::filesystem::remove(tempPath);
-    return text;
 }
 
+dyslexia_reader::ReadingDocument OcrService::recognizeDocumentFromImage(
+    const std::string& imagePath) {
+    dyslexia_reader::TesseractOcrEngine engine("bilingual-en-ro");
+    dyslexia_reader::ParagraphRebuilder rebuilder;
+    return rebuilder.rebuild(engine.recognize_file(imagePath));
+}
+
+dyslexia_reader::ReadingDocument OcrService::captureAndRecognizeDocument() {
+    CaptureDirectory capture;
+    const auto path = capture.image_path();
+    if (!capture_region(path)) return {};
+    return recognizeDocumentFromImage(path.string());
+}
 } // namespace DyslexiaReader

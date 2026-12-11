@@ -146,6 +146,31 @@ void test_cloud_speech_contract() {
     CHECK(body.at("includeAudio").get<bool>());
     CHECK(body.at("includeSpeechMarks").get<bool>());
 
+    FakeHttpTransport platformTransport;
+    platformTransport.enqueue_response({200, {},
+        R"({"schemaVersion":1,"provider":"cloud","voiceId":"ro-RO-Wavenet-B","language":"ro-RO","speed":1.0,"cacheHit":false,"cacheHash":"0000000000000000000000000000000000000000000000000000000000000000","characterCount":5,"audioMimeType":"audio/mpeg","audioBase64":"AQID","timingGranularity":"WORD_AND_SENTENCE","speechMarks":[{"type":"sentence","start":0,"end":5,"time":0,"duration":250,"value":"Salut"},{"type":"word","start":0,"end":5,"time":25,"duration":200,"value":"Salut"}]})"});
+    CloudSpeechClient platform(platformTransport, "http://localhost:8080", {},
+                               SpeechWireFormat::PlatformV1);
+    const auto platformResult = platform.synthesize(
+        CloudSpeechRequest{u"Salut", std::nullopt, "ro-RO-Wavenet-B", 1.0F});
+    CHECK(platformResult.chunks.size() == 1);
+    CHECK(platformResult.chunks[0].mediaType == "audio/mpeg");
+    CHECK(platformResult.wordTimingReliable && platformResult.sentenceTimingReliable);
+    CHECK(platformResult.marks.size() == 2);
+    CHECK(platformResult.marks[1].timeMilliseconds == 25);
+    const auto platformBody = nlohmann::json::parse(platformTransport.requests()[0].body);
+    CHECK(platformBody.at("language") == "ro-RO");
+    CHECK(platformBody.at("speed") == 1.0);
+    CHECK(!platformBody.contains("includeAudio"));
+
+    platformTransport.enqueue_response({200, {},
+        R"({"schemaVersion":1,"provider":"cloud","audioMimeType":"audio/mpeg","audioBase64":"AQID","timingGranularity":"WORD_AND_SENTENCE","speechMarks":[{"type":"word","start":0,"end":5,"time":0,"duration":100,"value":"Other"}]})"});
+    const auto mismatch = platform.synthesize(
+        CloudSpeechRequest{u"Salut", std::nullopt, "ro-RO-Wavenet-B", 1.0F});
+    CHECK(mismatch.chunks.size() == 1);
+    CHECK(!mismatch.wordTimingReliable && !mismatch.sentenceTimingReliable);
+    CHECK(mismatch.marks.empty());
+
     FakeHttpTransport badTransport;
     badTransport.enqueue_response(
         {200, {}, R"({"audioChunks":[],"speechMarks":[],"wordTimingReliable":true,"sentenceTimingReliable":true})"});
