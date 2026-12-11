@@ -25,11 +25,10 @@
 
 namespace {
 
-void report_default_audio_endpoint() {
+HRESULT default_audio_endpoint_status() {
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) {
-        std::cerr << "COM initialization failed: " << std::hex << initialized << std::dec << '\n';
-        return;
+        return initialized;
     }
     IMMDeviceEnumerator* enumerator = nullptr;
     HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -41,8 +40,8 @@ void report_default_audio_endpoint() {
         if (device) device->Release();
         enumerator->Release();
     }
-    std::cerr << "Default audio endpoint HRESULT: " << std::hex << result << std::dec << '\n';
     if (SUCCEEDED(initialized)) CoUninitialize();
+    return result;
 }
 
 struct TempDirGuard {
@@ -73,7 +72,7 @@ public:
 
 }  // namespace
 
-int main() {
+int run_contract_and_cache_tests() {
     using namespace dyslexia_reader;
     using namespace dyslexia_reader::windows;
     namespace fs = std::filesystem;
@@ -245,6 +244,31 @@ int main() {
         CHECK(binFiles == 1);
     }
 
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    using namespace dyslexia_reader;
+    using namespace dyslexia_reader::windows;
+
+    const bool playbackOnly = argc == 2 && std::string(argv[1]) == "--playback";
+    if (argc > 1 && !playbackOnly) {
+        std::cerr << "Usage: windows_cloud_speech_smoke [--playback]\n";
+        return 1;
+    }
+    if (!playbackOnly) return run_contract_and_cache_tests();
+
+    const HRESULT endpointStatus = default_audio_endpoint_status();
+    if (endpointStatus == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        std::cout << "SKIP: no default Windows audio output device is available\n";
+        return 77;
+    }
+    if (FAILED(endpointStatus)) {
+        std::cerr << "Could not query the default audio endpoint: "
+                  << std::hex << endpointStatus << std::dec << '\n';
+        return 1;
+    }
+
     // The cloud engine uses only the supplied audio. The selected word inherits
     // the voice of its source sentence and its mark points back into that document.
     {
@@ -274,7 +298,6 @@ int main() {
             }));
             if (events.back().kind == SpeechEventKind::Failed) {
                 std::cerr << events.back().message << '\n';
-                report_default_audio_endpoint();
             }
             CHECK(events.back().kind == SpeechEventKind::Completed);
         };

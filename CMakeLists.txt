@@ -451,6 +451,10 @@ if(WIN32)
     add_executable(windows_cloud_speech_smoke tests/windows_cloud_speech_smoke.cpp)
     target_link_libraries(windows_cloud_speech_smoke PRIVATE dyslexia_reader_windows)
     add_test(NAME windows_cloud_speech_smoke COMMAND windows_cloud_speech_smoke)
+    # Hosted Windows runners may have no default audio device (Desktop issue #9).
+    # Keep contract/cache checks mandatory; only actual playback can be skipped.
+    add_test(NAME windows_cloud_speech_playback COMMAND windows_cloud_speech_smoke --playback)
+    set_tests_properties(windows_cloud_speech_playback PROPERTIES SKIP_RETURN_CODE 77 LABELS "requires-audio")
 
     add_executable(platform_profile_smoke tests/platform_profile_smoke.cpp)
     target_link_libraries(platform_profile_smoke PRIVATE dyslexia_reader_windows)
