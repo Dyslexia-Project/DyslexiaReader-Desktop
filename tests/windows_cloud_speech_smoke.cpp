@@ -2,6 +2,9 @@
 #include "dyslexia_reader/windows/cloud_speech_client.hpp"
 #include "dyslexia_reader/windows/speech_synthesizer.hpp"
 
+#include <windows.h>
+#include <mmdeviceapi.h>
+
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +24,26 @@
     } while (false)
 
 namespace {
+
+void report_default_audio_endpoint() {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) {
+        std::cerr << "COM initialization failed: " << std::hex << initialized << std::dec << '\n';
+        return;
+    }
+    IMMDeviceEnumerator* enumerator = nullptr;
+    HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                      __uuidof(IMMDeviceEnumerator),
+                                      reinterpret_cast<void**>(&enumerator));
+    if (SUCCEEDED(result)) {
+        IMMDevice* device = nullptr;
+        result = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+        if (device) device->Release();
+        enumerator->Release();
+    }
+    std::cerr << "Default audio endpoint HRESULT: " << std::hex << result << std::dec << '\n';
+    if (SUCCEEDED(initialized)) CoUninitialize();
+}
 
 struct TempDirGuard {
     std::filesystem::path dir;
@@ -251,6 +274,7 @@ int main() {
             }));
             if (events.back().kind == SpeechEventKind::Failed) {
                 std::cerr << events.back().message << '\n';
+                report_default_audio_endpoint();
             }
             CHECK(events.back().kind == SpeechEventKind::Completed);
         };

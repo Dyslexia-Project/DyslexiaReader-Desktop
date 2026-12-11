@@ -778,9 +778,14 @@ private:
                     self->emit(generation, {SpeechEventKind::VoiceChanged, std::nullopt, voiceLabels[index]});
                 }
             });
-            playlist.ItemFailed([weak, generation](const MediaPlaybackList&, const auto&) {
+            playlist.ItemFailed([weak, generation](const MediaPlaybackList&, const auto& args) {
                 if (const auto self = weak.lock()) {
-                    self->fail(generation, "Windows could not play the cloud audio clip");
+                    const auto error = args.Error();
+                    const auto extended = error.ExtendedError();
+                    self->fail(generation, "Windows could not play the cloud audio clip (error " +
+                        std::to_string(static_cast<int>(error.ErrorCode())) + ", HRESULT " +
+                        std::to_string(extended.value) + "): " +
+                        winrt::to_string(winrt::hresult_error(extended).message()));
                 }
             });
             play_source(playlist, generation);
