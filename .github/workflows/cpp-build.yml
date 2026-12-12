@@ -4,7 +4,7 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "feature/macos-desktop-app" ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -106,11 +106,21 @@ jobs:
       - name: Install Tesseract, Leptonica, and nlohmann-json
         run: brew install tesseract leptonica nlohmann-json pkg-config
 
-      - name: Configure CMake
-        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+      - name: Configure CMake with native macOS app
+        run: >-
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+          -DDYSLEXIA_BUILD_MAC_APP=ON
+          -DDYSLEXIA_BUILD_COMMON=ON
+          -DDYSLEXIA_ENABLE_TESSERACT=ON
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Build and verify macOS app bundle
+        run: |
+          cmake --build build --target dyslexia_reader_app --parallel
+          test -x build/DyslexiaReader.app/Contents/MacOS/DyslexiaReader
+          test -f build/DyslexiaReader.app/Contents/Info.plist
 
       - name: Run CTest Portable Suite
         run: ctest --test-dir build --output-on-failure
