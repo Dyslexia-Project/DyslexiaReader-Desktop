@@ -31,7 +31,95 @@ Start the Dyslexia Platform backend with `GOOGLE_CLOUD_API_KEY` set in the backe
 
 Choose **Bilingual Auto (Cloud)** to switch between Romanian and English, or choose either cloud voice to override detection. The reader sends the passage requested for playback to the backend and uses the returned audio and timestamps. Selecting a word uses the surrounding sentence to identify the language while sending only that word. Speech needs the configured backend and Google Cloud access. Windows voice packs are optional for the application.
 
-Windows remains the original first target; macOS support is planned after the Windows workflow is validated.
+Windows remains the original first target. The macOS hybrid reader is available as a development bundle; see the platform-specific instructions below.
+
+## macOS desktop reader (development bundle)
+
+The macOS reader reuses the C++ OCR, paragraph reconstruction, JSON profile
+store and shared local HTML/CSS/JavaScript UI. The UI runs in native WKWebView
+through WebView 0.12.0. AppKit supplies the menu bar, file chooser and clipboard;
+AVFoundation supplies installed local voices and cloud audio playback.
+
+Install Xcode or the command-line tools (`xcode-select --install` if needed)
+and Homebrew for your architecture. On Apple Silicon use native arm64 Terminal
+and Homebrew (usually `/opt/homebrew`); on Intel use x86_64 Homebrew (usually
+`/usr/local`). Do not mix arm64 and x86_64 libraries in one build. From the
+repository root:
+
+```sh
+brew install cmake pkgconf tesseract leptonica nlohmann-json
+# Confirm the current shell and Homebrew match the intended architecture.
+uname -m
+brew --prefix
+# arm64 on Apple Silicon; x86_64 on an Intel Mac (native shell).
+ARCH=$(uname -m)
+PREFIX=$(brew --prefix)
+cmake -S . -B "cmake-build-mac-$ARCH" \
+  -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+  -DCMAKE_PREFIX_PATH="$PREFIX" \
+  -DDYSLEXIA_BUILD_MAC_APP=ON -DDYSLEXIA_ENABLE_TESSERACT=ON \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build "cmake-build-mac-$ARCH" --parallel
+ctest --test-dir "cmake-build-mac-$ARCH" --output-on-failure
+open "cmake-build-mac-$ARCH/DyslexiaReader.app"
+```
+
+The initial configure fetches the pinned WebView dependency and English/Romanian
+OCR models. The app bundle packages the UI, fonts and tessdata; it is a local
+development build linked against installed Homebrew libraries, not a signed,
+notarized or standalone installer. For a different architecture, configure a
+fresh build directory with matching dependencies. Intel compilation and runtime
+must be verified on a suitable x86_64 environment before claiming support.
+
+Use the **DR** menu bar item or the reader controls:
+
+| Action | Shortcut / behavior |
+| --- | --- |
+| Capture Text | `Cmd+Shift+R`: select a screen region; native capture pixels are retained for OCR and paragraph reconstruction. |
+| Paste Clipboard Text | `Cmd+Shift+V`: import copied plain text locally, with no OCR or upload. |
+| Open File | `Cmd+O` in the active reader: choose a UTF-8 `.txt` file (up to 1 MiB) or an image for local OCR (PNG, JPEG, TIFF, BMP, WebP). |
+| Show / Hide Reader | Use the DR menu; hide rather than quit to keep shortcuts available. |
+| Quit | Use the DR menu or `Cmd+Q`. |
+
+Capture and clipboard shortcuts are registered system-wide while the reader is
+running (using the Carbon hotkey API). If another app or system shortcut owns a
+combination, the menu shows an in-app fallback. `Cmd+O` remains app-local so it
+does not take the Open shortcut from other apps. On the first screen capture,
+grant the requested Screen Recording permission in System Settings → Privacy &
+Security and relaunch the reader if macOS asks. Rebuilt unsigned/ad-hoc development
+bundles may need permission again. Capture cancellation must not replace the
+current document. Test Retina and external displays at their native resolutions.
+
+The local reading profile is stored at
+`~/Library/Application Support/DyslexiaReader/reading-profile.json`. Change the
+font, spacing or theme and click Save profile; quit and reopen to verify the
+schema-v1 profile is restored. The profile does not contain captured text or
+cloud credentials. The local speech provider uses installed macOS voices; a
+voice may need to be downloaded from macOS settings before offline use.
+
+Cloud TTS is optional and requires a running Dyslexia Platform backend with
+its provider configured. Launch the executable from a terminal to supply its
+environment (quit an existing reader first):
+
+```sh
+export DYSLEXIA_PLATFORM_API_BASE_URL=http://localhost:8080
+# Set DYSLEXIA_PLATFORM_API_TOKEN only if the backend requires it.
+"./cmake-build-mac-$ARCH/DyslexiaReader.app/Contents/MacOS/DyslexiaReader"
+```
+
+Use HTTPS for remote servers. Select a Cloud voice and explicitly confirm
+before transmitting the passage. Local capture, OCR and installed local voices
+remain available without a backend. The current macOS shell supports cloud
+speech passages up to 2,500 UTF-16 units. Cloud document extraction and native
+focus mode are not implemented in this shell.
+
+Manual release checks: capture English and Romanian text at normal and Retina
+scaling, cancel a capture, open an image and a UTF-8 text file, paste clipboard
+text and handle an empty clipboard, invoke shortcuts with the reader hidden,
+restore the saved profile, and verify offline speech (including pause/resume,
+stop, speed and word highlighting). Test cloud speech and error handling
+against the configured backend separately. Run the shared UI smoke test with
+`node tests/linux_reader_ui_smoke.mjs` if Node.js is installed.
 
 ## Linux desktop prototype
 
@@ -197,7 +285,7 @@ Windows exposes [tray icons](https://learn.microsoft.com/en-us/windows/win32/she
 
 The proposed Windows OCR and WinRT speech APIs require package identity according to Microsoft's [desktop API support documentation](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/winrt-api-desktop-app-support). Validate MSIX deployment early. OCR also requires [available language packs](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr.ocrengine.availablerecognizerlanguages). Detect missing resources and explain how to install them; installed resources must work offline.
 
-For future macOS support, reuse portable engine logic and replace the platform-specific shell, capture, OCR, speech, and credential adapters.
+The macOS development shell reuses portable engine logic with platform-specific capture, speech and window integration. Distribution and credential integration remain separate work.
 
 ## Engine boundaries and versions
 

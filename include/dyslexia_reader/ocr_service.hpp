@@ -5,11 +5,6 @@
 
 #include <string>
 
-#if __has_include(<leptonica/allheaders.h>)
-#include <leptonica/allheaders.h>
-#elif __has_include(<allheaders.h>)
-#include <allheaders.h>
-#endif
 
 namespace DyslexiaReader {
 

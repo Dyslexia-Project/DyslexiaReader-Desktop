@@ -276,21 +276,28 @@ WordCorrectionKind correction_kind(const std::string& value) {
 
 CloudSpeechClient::CloudSpeechClient(IHttpTransport& transport,
                                      std::string baseUrl,
-                                     BearerTokenProvider tokenProvider)
+                                     BearerTokenProvider tokenProvider, SpeechWireFormat format)
     : transport_(transport),
       endpoint_(normalize_base_url(std::move(baseUrl)) +
                 "/api/v1/speech/synthesize"),
-      tokenProvider_(std::move(tokenProvider)) {}
+      tokenProvider_(std::move(tokenProvider)), format_(format) {}
 
 CloudSpeechResult CloudSpeechClient::synthesize(
     const CloudSpeechRequest& request) {
     TextOffset selectionStart = 0;
     const std::string text = selected_utf8(request, selectionStart);
-    const Json payload{{"text", text},
+    Json payload{{"text", text},
                        {"voiceId", request.voiceId},
                        {"rate", request.rate},
                        {"includeAudio", true},
                        {"includeSpeechMarks", true}};
+    if (format_ == SpeechWireFormat::PlatformV1) {
+        const auto language = request.voiceId.substr(0, 5);
+        if (language != "en-US" && language != "en-GB" && language != "ro-RO")
+            network_error("Unsupported platform speech language");
+        payload = {{"text", text}, {"voiceId", request.voiceId},
+                   {"speed", request.rate}, {"language", language}};
+    }
     HttpRequest http;
     http.method = "POST";
     http.url = endpoint_;
@@ -305,6 +312,51 @@ CloudSpeechResult CloudSpeechClient::synthesize(
     } catch (const Json::exception& exception) {
         network_error(std::string("Invalid cloud speech JSON: ") +
                       exception.what());
+    }
+    // The documented Platform v1 schema differs from the original portable
+    // prototype. Normalize it into the existing domain representation.
+    if (format_ == SpeechWireFormat::PlatformV1) {
+        if (!root.is_object() || !root.contains("schemaVersion") ||
+            root.at("schemaVersion") != 1 || !root.contains("provider") ||
+            root.at("provider") != "cloud" ||
+            !root.contains("timingGranularity") ||
+            !root.contains("audioMimeType") || !root.contains("audioBase64") ||
+            !root.contains("speechMarks") || !root.at("speechMarks").is_array() ||
+            root.at("speechMarks").size() > 1000000 ||
+            !root.at("audioMimeType").is_string() ||
+            !root.at("audioBase64").is_string()) {
+            network_error("Invalid Platform v1 speech response");
+        }
+        const auto granularity = root.at("timingGranularity");
+        if (granularity != "WORD_AND_SENTENCE" && granularity != "SENTENCE_ONLY" &&
+            granularity != "NONE") network_error("Unknown speech timing granularity");
+        Json marks = Json::array();
+        const auto submitted = utf8_to_utf16(text);
+        for (const auto& mark : root.at("speechMarks")) {
+            // Interpret offsets as UTF-16, as in the Windows adapter. Check
+            // the reported range against the actual text before highlighting.
+            const auto start = unsigned_field(mark, "start");
+            const auto end = unsigned_field(mark, "end");
+            if (end <= start || end > submitted.size())
+                network_error("Invalid Platform speech mark range");
+            if (!mark.contains("value") || !mark.at("value").is_string() ||
+                utf16_to_utf8(std::u16string_view(submitted).substr(start, end - start)) !=
+                    mark.at("value").get<std::string>()) {
+                // A differing normalization/offset convention must not produce
+                // misleading highlights. Keep audio and disable timing below.
+                marks = Json::array();
+                break;
+            }
+            marks.push_back({{"type", mark.at("type")}, {"start", start},
+                             {"length", end - start},
+                             {"timeMilliseconds", unsigned_field(mark, "time")}});
+        }
+        const bool validTiming = !marks.empty();
+        root = {{"audioChunks", Json::array({{{"mediaType", root.at("audioMimeType")},
+                                              {"dataBase64", root.at("audioBase64")}}})},
+                {"speechMarks", std::move(marks)},
+                {"wordTimingReliable", validTiming && granularity == "WORD_AND_SENTENCE"},
+                {"sentenceTimingReliable", validTiming && granularity != "NONE"}};
     }
     require_object_fields(root,
                           {"audioChunks", "speechMarks", "wordTimingReliable",

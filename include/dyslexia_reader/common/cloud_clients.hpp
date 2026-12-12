@@ -11,16 +11,20 @@ namespace dyslexia_reader::common {
 
 using BearerTokenProvider = std::function<std::string()>;
 
+enum class SpeechWireFormat { Provisional, PlatformV1 };
+
 class CloudSpeechClient final : public ICloudSpeechClient {
 public:
     CloudSpeechClient(IHttpTransport& transport, std::string baseUrl,
-                      BearerTokenProvider tokenProvider = {});
+                      BearerTokenProvider tokenProvider = {},
+                      SpeechWireFormat format = SpeechWireFormat::Provisional);
     CloudSpeechResult synthesize(const CloudSpeechRequest& request) override;
 
 private:
     IHttpTransport& transport_;
     std::string endpoint_;
     BearerTokenProvider tokenProvider_;
+    SpeechWireFormat format_;
 };
 
 class ProfileShareClient final {

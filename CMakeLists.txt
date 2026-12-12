@@ -125,6 +125,11 @@ if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
 endif()
 
 option(DYSLEXIA_ENABLE_TESSERACT "Enable Tesseract OCR integration" ON)
+option(DYSLEXIA_BUILD_MAC_APP "Build the macOS WKWebView reader bundle" ${APPLE})
+if(APPLE AND DYSLEXIA_BUILD_MAC_APP AND NOT DYSLEXIA_BUILD_COMMON)
+    message(FATAL_ERROR "DYSLEXIA_BUILD_MAC_APP requires DYSLEXIA_BUILD_COMMON=ON.")
+endif()
+
 
 # ==============================================================================
 # 1. Dependinte Tesseract OCR & Leptonica (Cross-Platform)
@@ -177,12 +182,23 @@ if(DYSLEXIA_ENABLE_TESSERACT)
     endif()
 
     if(APPLE)
-        if(EXISTS "/opt/homebrew/include")
-            list(APPEND DYSLEXIA_OCR_INCLUDE_DIRS /opt/homebrew/include)
-        endif()
-        if(EXISTS "/opt/homebrew/include/leptonica")
-            list(APPEND DYSLEXIA_OCR_INCLUDE_DIRS /opt/homebrew/include/leptonica)
-        endif()
+        # Use the selected architecture's package directories, not a fixed
+        # Apple Silicon Homebrew prefix (which would break an Intel build).
+        # pkg_check_modules also exposes the selected package's includedir,
+        # even when pkgconf removes an implicit system include from its flags.
+        set(_mac_ocr_include_dirs ${TESSERACT_INCLUDE_DIRS} ${LEPTONICA_INCLUDE_DIRS}
+            ${TESSERACT_INCLUDEDIR} ${LEPTONICA_INCLUDEDIR})
+        foreach(_include_dir IN LISTS _mac_ocr_include_dirs)
+            if(IS_DIRECTORY "${_include_dir}")
+                list(APPEND DYSLEXIA_OCR_INCLUDE_DIRS "${_include_dir}")
+                get_filename_component(_include_parent "${_include_dir}" DIRECTORY)
+                if(EXISTS "${_include_parent}/leptonica/allheaders.h" OR
+                   EXISTS "${_include_parent}/tesseract/baseapi.h")
+                    list(APPEND DYSLEXIA_OCR_INCLUDE_DIRS "${_include_parent}")
+                endif()
+            endif()
+        endforeach()
+        list(REMOVE_DUPLICATES DYSLEXIA_OCR_INCLUDE_DIRS)
     endif()
 
     if(TESSERACT_LIBRARY_DIRS)
@@ -273,6 +289,13 @@ if(DYSLEXIA_OCR_LINK_DIRS)
 endif()
 target_compile_features(dyslexia_reader_ocr PUBLIC cxx_std_17)
 target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_core)
+if(APPLE)
+    if(TARGET dyslexia_reader_common)
+        target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_common)
+    else()
+        target_sources(dyslexia_reader_ocr PRIVATE src/common/utf.cpp)
+    endif()
+endif()
 if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
     target_link_libraries(dyslexia_reader_ocr PUBLIC dyslexia_reader_linux)
 endif()
@@ -338,6 +361,79 @@ if(UNIX AND NOT APPLE AND DYSLEXIA_BUILD_LINUX_APP)
     endif()
 endif()
 
+# macOS native reader shell (keeps the existing CLI target available).
+if(APPLE AND DYSLEXIA_BUILD_MAC_APP)
+    enable_language(OBJCXX)
+    include(FetchContent)
+    set(WEBVIEW_BUILD_DOCS OFF)
+    set(WEBVIEW_BUILD_EXAMPLES OFF)
+    set(WEBVIEW_BUILD_TESTS OFF)
+    set(WEBVIEW_ENABLE_CHECKS OFF)
+    set(WEBVIEW_INSTALL_TARGETS OFF)
+    set(WEBVIEW_BUILD_SHARED_LIBRARY OFF)
+    set(WEBVIEW_BUILD_STATIC_LIBRARY OFF)
+    FetchContent_Declare(
+        webview
+        GIT_REPOSITORY https://github.com/webview/webview.git
+        GIT_TAG 0.12.0
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(webview)
+
+    find_library(DYSLEXIA_MAC_APPKIT AppKit REQUIRED)
+    find_library(DYSLEXIA_MAC_WEBKIT WebKit REQUIRED)
+    find_library(DYSLEXIA_MAC_AVFOUNDATION AVFoundation REQUIRED)
+    find_library(DYSLEXIA_MAC_CARBON Carbon REQUIRED)
+    add_executable(dyslexia_reader_app MACOSX_BUNDLE
+        src/mac/reader_app.mm src/mac/speech_engine.mm src/mac/cloud_speech.mm)
+    # ARC only for our native speech adapter; do not change WebView compilation.
+    set_source_files_properties(src/mac/speech_engine.mm src/mac/cloud_speech.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(dyslexia_reader_app PROPERTIES
+        OUTPUT_NAME DyslexiaReader
+        OBJCXX_STANDARD 17
+        OBJCXX_STANDARD_REQUIRED YES
+        OBJCXX_EXTENSIONS NO
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/macos_Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.dyslexia-project.reader"
+        MACOSX_BUNDLE_BUNDLE_NAME "Dyslexia Reader"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0"
+        MACOSX_BUNDLE_BUNDLE_VERSION "1"
+    )
+    target_link_libraries(dyslexia_reader_app PRIVATE
+        dyslexia_reader_common dyslexia_reader_ocr webview::core
+        "${DYSLEXIA_MAC_APPKIT}" "${DYSLEXIA_MAC_WEBKIT}" "${DYSLEXIA_MAC_AVFOUNDATION}"
+        "${DYSLEXIA_MAC_CARBON}"
+    )
+
+    # Preserve the shared UI's relative ../fonts paths inside Contents/Resources.
+    foreach(_asset_dir IN ITEMS ui fonts)
+        if(_asset_dir STREQUAL "ui")
+            set(_asset_source "${CMAKE_CURRENT_SOURCE_DIR}/assets/linux-reader")
+        else()
+            set(_asset_source "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts")
+        endif()
+        file(GLOB _assets CONFIGURE_DEPENDS "${_asset_source}/*")
+        set_source_files_properties(${_assets} PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources/${_asset_dir}"
+            HEADER_FILE_ONLY TRUE
+        )
+        target_sources(dyslexia_reader_app PRIVATE ${_assets})
+    endforeach()
+    if(DYSLEXIA_ENABLE_TESSERACT)
+        foreach(_lang IN ITEMS eng ron)
+            set(_model "${CMAKE_BINARY_DIR}/tessdata/${_lang}.traineddata")
+            if(NOT EXISTS "${_model}")
+                message(FATAL_ERROR "Missing OCR model: ${_model}")
+            endif()
+            set_source_files_properties("${_model}" PROPERTIES
+                MACOSX_PACKAGE_LOCATION "Resources/tessdata"
+                HEADER_FILE_ONLY TRUE)
+            target_sources(dyslexia_reader_app PRIVATE "${_model}")
+        endforeach()
+    endif()
+endif()
+
 # ==============================================================================
 # 4. Teste si Executabile Smoke
 # ==============================================================================
@@ -356,6 +452,11 @@ if(DYSLEXIA_BUILD_COMMON)
     add_executable(common_smoke tests/common_smoke.cpp)
     target_compile_features(common_smoke PRIVATE cxx_std_17)
     target_link_libraries(common_smoke PRIVATE dyslexia_reader_common)
+
+    target_compile_definitions(common_smoke PRIVATE
+        DYSLEXIA_PLATFORM_OPENAPI_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/contracts/platform-openapi-v1.json\"
+    )
+
     target_compile_options(common_smoke PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
     )
