@@ -77,12 +77,15 @@ jobs:
           }
 
       - name: Optional Windows Authenticode Signing
-        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
         shell: pwsh
         env:
           CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           CERT_PASS: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
+          if (-not $env:CERT_B64 -or -not $env:CERT_PASS) {
+            Write-Host "Skipping optional Authenticode signing (WINDOWS_CERT_PFX_BASE64 / WINDOWS_CERT_PASSWORD not configured)."
+            exit 0
+          }
           $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           try {
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERT_B64))

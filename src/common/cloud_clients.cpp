@@ -894,12 +894,11 @@ DocumentExtractionResult DocumentExtractionClient::extract_multipart(
     add_authorization(http, tokenProvider_);
     http.headers.emplace("Content-Type",
                          "multipart/form-data; boundary=" + boundary);
-    http.headers.emplace(
-        "Idempotency-Key",
-        sha256_hex(safeFileName + "|" + request.language + "|" + model + "|" +
-                   std::string_view(
-                       reinterpret_cast<const char*>(request.bytes.data()),
-                       request.bytes.size())));
+    std::string idempPayload =
+        safeFileName + "|" + request.language + "|" + model + "|";
+    idempPayload.append(reinterpret_cast<const char*>(request.bytes.data()),
+                        request.bytes.size());
+    http.headers.emplace("Idempotency-Key", sha256_hex(idempPayload));
 
     const auto response = transport_.send(http);
     if (response.body.size() > kMaxDocumentResponseBytes) {
