@@ -304,7 +304,8 @@ void test_cloud_speech_contract() {
             u"Salut",
             std::nullopt,
             "ro-RO-Wavenet-B",
-            1.0F
+            1.0F,
+            ""
         }
     );
 
@@ -368,7 +369,8 @@ void test_cloud_speech_contract() {
             u"Salut",
             std::nullopt,
             "ro-RO-Wavenet-B",
-            1.0F
+            1.0F,
+            ""
         }
     );
 
@@ -399,7 +401,8 @@ void test_cloud_speech_contract() {
                 u"hello",
                 std::nullopt,
                 "voice",
-                1.0F
+                1.0F,
+                ""
             }
         );
     } catch (const ReaderError& error) {

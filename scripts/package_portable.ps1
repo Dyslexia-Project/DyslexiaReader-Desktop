@@ -39,6 +39,13 @@ foreach ($exePath in $foundExes) {
     Write-Host "Bundled executable: $(Split-Path -Leaf $exePath)"
 }
 
+$demoExe = Join-Path $resolvedOutput "dyslexia_reader_demo.exe"
+if (Test-Path $demoExe) {
+    $brandedExe = Join-Path $resolvedOutput "DyslexiaReader.exe"
+    Copy-Item $demoExe -Destination $brandedExe -Force
+    Write-Host "Bundled executable: DyslexiaReader.exe"
+}
+
 # Copy runtime DLLs next to the executables (from binDir first, then vcpkg_installed triplet bin).
 $vcpkgBinSubdir = if ($Config -eq "Debug") { "debug\bin" } else { "bin" }
 $dllSearchDirs = @(
@@ -66,7 +73,7 @@ foreach ($langModel in @("eng.traineddata", "ron.traineddata")) {
         Copy-Item $tessdataSrc -Destination $tessdataDest
         Write-Host "Bundled OCR model: tessdata\$langModel"
     } else {
-        Write-Warning "$langModel not found at '$tessdataSrc'."
+        throw "Required OCR language model '$langModel' not found at '$tessdataSrc'."
     }
 }
 
@@ -114,3 +121,10 @@ if ($VerifyOcr) {
         }
     }
 }
+
+$zipPath = Join-Path (Split-Path -Parent $resolvedOutput) "DyslexiaReader-Desktop-Portable-win-x64.zip"
+if (Test-Path $zipPath) {
+    Remove-Item -Force $zipPath
+}
+Compress-Archive -Path (Join-Path $resolvedOutput "*") -DestinationPath $zipPath -Force
+Write-Host "Created portable archive: $zipPath"
