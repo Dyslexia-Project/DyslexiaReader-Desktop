@@ -3065,6 +3065,8 @@ void Direct2DTextRenderer::show_platform_menu() {
     constexpr UINT kMenuPkceSignIn = 9;
     constexpr UINT kMenuSyncNow = 10;
     constexpr UINT kMenuSignOut = 11;
+    constexpr UINT kMenuToggleStudy = 12;
+    constexpr UINT kMenuExportStudy = 13;
 
     AppendMenuW(menu,
                 MF_STRING | (onOpenFileRequested_ ? MF_ENABLED : MF_GRAYED),
@@ -3118,6 +3120,16 @@ void Direct2DTextRenderer::show_platform_menu() {
                     (onShareProfileRequested_ ? MF_ENABLED : MF_GRAYED),
                 kMenuShare, L"Share Profile to Platform");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const bool studyOn = isUsabilityStudyEnabled_ && isUsabilityStudyEnabled_();
+    AppendMenuW(menu,
+                MF_STRING | (studyOn ? MF_CHECKED : MF_UNCHECKED) |
+                    (onToggleUsabilityStudyRequested_ ? MF_ENABLED : MF_GRAYED),
+                kMenuToggleStudy, L"Usability Study Mode (Local Opt-In)");
+    AppendMenuW(menu,
+                MF_STRING |
+                    (studyOn && onExportUsabilityStudyRequested_ ? MF_ENABLED : MF_GRAYED),
+                kMenuExportStudy, L"Export Usability Study JSON...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu,
                 MF_STRING |
                     (onOpenWebPlaygroundRequested_ ? MF_ENABLED : MF_GRAYED),
@@ -3151,6 +3163,10 @@ void Direct2DTextRenderer::show_platform_menu() {
         onImportShareCodeRequested_();
     } else if (chosen == kMenuShare && onShareProfileRequested_) {
         onShareProfileRequested_();
+    } else if (chosen == kMenuToggleStudy && onToggleUsabilityStudyRequested_) {
+        onToggleUsabilityStudyRequested_();
+    } else if (chosen == kMenuExportStudy && onExportUsabilityStudyRequested_) {
+        onExportUsabilityStudyRequested_();
     } else if (chosen == kMenuOpenWeb && onOpenWebPlaygroundRequested_) {
         onOpenWebPlaygroundRequested_();
     }

@@ -3,7 +3,12 @@
 #import <Carbon/Carbon.h>
 
 #include "dyslexia_reader/common/bridge_router.hpp"
+#include "dyslexia_reader/common/cloud_clients.hpp"
+#include "dyslexia_reader/common/credential_store.hpp"
+#include "dyslexia_reader/common/http.hpp"
+#include "dyslexia_reader/common/pkce_auth.hpp"
 #include "dyslexia_reader/common/profile_store.hpp"
+#include "dyslexia_reader/common/syllables.hpp"
 #include "dyslexia_reader/domain.hpp"
 #include "dyslexia_reader/ocr_service.hpp"
 #include "dyslexia_reader/mac/speech_engine.hpp"
@@ -334,12 +339,84 @@ Json document_json(const dyslexia_reader::ReadingDocument& document) {
                          {"literalText", dyslexia_reader::common::utf16_to_utf8(word.literalText)},
                          {"reconstructedText", dyslexia_reader::common::utf16_to_utf8(word.reconstructedText)}});
     }
+    const std::size_t pageCount =
+        document.pages.empty() ? 1U : document.pages.size();
+    const std::size_t pageIndex =
+        document.activePageIndex < pageCount ? document.activePageIndex : 0U;
     return {{"text", dyslexia_reader::common::utf16_to_utf8(document.text)},
-            {"reconstructedWords", std::move(words)}};
+            {"reconstructedWords", std::move(words)},
+            {"pageIndex", pageIndex},
+            {"pageCount", pageCount}};
+}
+
+std::string mac_platform_base_url() {
+    const char* envUrl = std::getenv("DYSLEXIA_PLATFORM_API_BASE_URL");
+    if (envUrl != nullptr && envUrl[0] != '\0') return std::string(envUrl);
+    envUrl = std::getenv("DYSLEXIA_PLATFORM_URL");
+    if (envUrl != nullptr && envUrl[0] != '\0') return std::string(envUrl);
+    return "http://localhost:8080";
+}
+
+std::string mac_web_base_url() {
+    const char* envUrl = std::getenv("DYSLEXIA_PLATFORM_WEB_URL");
+    if (envUrl != nullptr && envUrl[0] != '\0') return std::string(envUrl);
+    return "http://localhost:5173";
+}
+
+std::string mac_mime_type_for_path(const std::filesystem::path& path) {
+    std::string ext = path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (ext == ".pdf") return "application/pdf";
+    if (ext == ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    if (ext == ".txt") return "text/plain";
+    if (ext == ".png") return "image/png";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".tif" || ext == ".tiff") return "image/tiff";
+    if (ext == ".bmp") return "image/bmp";
+    if (ext == ".webp") return "image/webp";
+    throw std::invalid_argument("Unsupported file type");
+}
+
+dyslexia_reader::ReadingDocument mac_build_multipage(
+    const dyslexia_reader::common::DocumentExtractionResult& extracted) {
+    dyslexia_reader::ReadingDocument doc;
+    doc.text = dyslexia_reader::common::utf8_to_utf16(extracted.reconstructedText);
+    doc.reconstructedWords = extracted.reconstructedWords;
+    std::size_t runningOffset = 0;
+    for (const auto& srcPage : extracted.pages) {
+        dyslexia_reader::DocumentPage page;
+        page.pageNumber = srcPage.pageNumber;
+        page.text = dyslexia_reader::common::utf8_to_utf16(srcPage.text);
+        page.confidence = srcPage.confidence;
+        const std::size_t pageStart = runningOffset;
+        const std::size_t pageEnd = pageStart + page.text.size();
+        for (const auto& span : extracted.reconstructedWords) {
+            if (span.text.start >= pageStart &&
+                span.text.start + span.text.length <= pageEnd) {
+                auto adjusted = span;
+                adjusted.text.start = static_cast<dyslexia_reader::TextOffset>(
+                    span.text.start - pageStart);
+                page.reconstructedWords.push_back(std::move(adjusted));
+            }
+        }
+        doc.pages.push_back(std::move(page));
+        runningOffset = pageEnd + 2U;
+    }
+    if (!doc.pages.empty()) {
+        doc.activePageIndex = 0;
+        doc.text = doc.pages[0].text;
+        doc.reconstructedWords = doc.pages[0].reconstructedWords;
+    }
+    return doc;
 }
 
 struct AppHost {
     JsonReadingProfileStore store{profile_path()};
+    dyslexia_reader::common::SecureCredentialStore credentialStore;
+    std::string profileEtag;
+    dyslexia_reader::SpeechRequest lastCloudRequest;
+    std::string speechFallbackNotice;
     ReadingProfile profile;
     BridgeRouter router;
     webview_t window = nullptr;
@@ -364,13 +441,41 @@ struct AppHost {
     }
     Json speech_status() {
         cloudSpeech.poll();
+        if (cloudActive && cloudSpeech.state() == "failed" &&
+            cloudSpeech.quota_fallback_triggered() &&
+            !lastCloudRequest.text.empty()) {
+            cloudActive = false;
+            speechFallbackNotice =
+                "Cloud quota/network fallback — seamlessly continuing with local macOS voice";
+            dyslexia_reader::SpeechRequest localReq = lastCloudRequest;
+            localReq.voiceId.clear();
+            for (const auto& v : speech.voices()) {
+                if (lastCloudRequest.voiceId.rfind("ro-", 0) == 0 &&
+                    v.locale.rfind("ro", 0) == 0) {
+                    localReq.voiceId = v.id;
+                    break;
+                }
+            }
+            if (localReq.voiceId.empty() && !speech.voices().empty()) {
+                localReq.voiceId = speech.voices().front().id;
+            }
+            speechState = "loading";
+            try {
+                speech.start(localReq, [this](const dyslexia_reader::SpeechEvent& event) {
+                    speech_event(event);
+                });
+            } catch (...) {
+                speechState = "failed";
+            }
+        }
         if (cloudActive) {
             return {{"state", cloudSpeech.state()}, {"sentence", range_json(cloudSpeech.sentence())},
                     {"word", range_json(cloudSpeech.word())}, {"wordTiming", cloudSpeech.word_timing()},
                     {"sentenceTiming", cloudSpeech.sentence_timing()}, {"error", cloudSpeech.error()}};
         }
         return {{"state", speechState}, {"sentence", range_json(activeSentence)},
-                {"word", range_json(activeWord)}, {"wordTiming", true}, {"sentenceTiming", true}};
+                {"word", range_json(activeWord)}, {"wordTiming", true}, {"sentenceTiming", true},
+                {"error", speechFallbackNotice}};
     }
     void speech_event(const dyslexia_reader::SpeechEvent& event) {
         using Kind = dyslexia_reader::SpeechEventKind;
@@ -549,7 +654,9 @@ struct AppHost {
             }
             speech.stop();
             cloudSpeech.stop();
+            speechFallbackNotice.clear();
             cloudActive = useCloud;
+            lastCloudRequest = request;
             speechState = "loading";
             activeSentence.reset(); activeWord.reset();
             try {
@@ -594,11 +701,187 @@ struct AppHost {
         });
         router.register_command("reader-open-file", [this](const Json& payload) {
             const auto mode = required_string(payload, "mode", 32);
-            if (mode == "offline-local") return read_local_text(required_string(payload, "path", 4096));
-            if (mode != "offline-image") {
-                throw std::runtime_error("Cloud extraction is not connected in this macOS preview");
+            const auto pathStr = required_string(payload, "path", 4096);
+            if (mode == "offline-local") return read_local_text(pathStr);
+            if (mode == "offline-image") return open_image(pathStr);
+            if (mode != "cloud") {
+                throw std::invalid_argument("Unsupported file open mode");
             }
-            return open_image(required_string(payload, "path", 4096));
+            if (!payload.contains("confirmed") || !payload.at("confirmed").is_boolean() ||
+                !payload.at("confirmed").get<bool>()) {
+                throw std::invalid_argument("Cloud extraction requires explicit user confirmation");
+            }
+            const std::filesystem::path filePath(pathStr);
+            const std::string mimeType = mac_mime_type_for_path(filePath);
+            std::ifstream in(filePath, std::ios::binary);
+            if (!in) throw std::runtime_error("Could not open selected file");
+            std::vector<std::uint8_t> bytes(
+                (std::istreambuf_iterator<char>(in)),
+                std::istreambuf_iterator<char>());
+            if (bytes.empty() || bytes.size() > 20U * 1024U * 1024U) {
+                throw std::invalid_argument("Document must be 1 byte to 20 MiB");
+            }
+            const std::string baseUrl = mac_platform_base_url();
+            dyslexia_reader::common::CurlHttpTransport transport;
+            std::string bearerToken;
+            if (auto saved = credentialStore.load()) {
+                dyslexia_reader::common::PkceAuthClient authClient(
+                    transport, saved->baseUrl.empty() ? baseUrl : saved->baseUrl,
+                    mac_web_base_url());
+                if (auto fresh = authClient.refresh_if_needed(*saved)) {
+                    if (fresh->accessToken != saved->accessToken) {
+                        (void)credentialStore.save(*fresh);
+                    }
+                    bearerToken = fresh->accessToken;
+                } else {
+                    credentialStore.clear();
+                }
+            }
+            if (bearerToken.empty()) {
+                const char* envTok = std::getenv("DYSLEXIA_PLATFORM_API_TOKEN");
+                if (envTok != nullptr) bearerToken = envTok;
+            }
+            dyslexia_reader::common::BearerTokenProvider auth;
+            if (!bearerToken.empty()) {
+                auth = [bearerToken] { return bearerToken; };
+            }
+            dyslexia_reader::common::DocumentExtractionClient client(
+                transport, baseUrl, std::move(auth));
+            dyslexia_reader::common::DocumentExtractionRequest req;
+            req.fileName = filePath.filename().string();
+            req.mimeType = mimeType;
+            req.language = "bilingual-en-ro";
+            req.bytes = std::move(bytes);
+            const std::string imgType =
+                mimeType.rfind("image/", 0) == 0 ? "HANDWRITTEN_IMAGE" : "";
+            const auto extracted = client.extract_multipart(req, "trocr", imgType);
+            auto nextDoc = mac_build_multipage(extracted);
+            if (nextDoc.text.empty()) {
+                throw ReaderError(ReaderErrorCode::OcrFailed,
+                                  "Cloud extraction returned no readable text");
+            }
+            return replace_document(std::move(nextDoc));
+        });
+        router.register_command("reader-set-page", [this](const Json& payload) {
+            const auto& indexVal = payload.at("pageIndex");
+            if (!indexVal.is_number_integer() && !indexVal.is_number_unsigned()) {
+                throw std::invalid_argument("pageIndex must be an integer");
+            }
+            std::lock_guard<std::mutex> lock(documentMutex);
+            if (!document.pages.empty()) {
+                const auto requested = indexVal.get<std::int64_t>();
+                const std::size_t clamped =
+                    requested < 0
+                        ? 0U
+                        : std::min<std::size_t>(static_cast<std::size_t>(requested),
+                                                document.pages.size() - 1U);
+                document.activePageIndex = clamped;
+                document.text = document.pages[clamped].text;
+                document.reconstructedWords =
+                    document.pages[clamped].reconstructedWords;
+            }
+            return document_json(document);
+        });
+        router.register_command("word-syllables", [](const Json& payload) {
+            const auto word = required_string(payload, "word", 128);
+            const auto parts = dyslexia_reader::common::split_syllables_utf8(word);
+            return Json{
+                {"word", word},
+                {"syllables",
+                 dyslexia_reader::common::format_syllables_utf8(word, " \xC2\xB7 ")},
+                {"count", parts.size()}};
+        });
+        router.register_command("auth-get-session", [this](const Json& payload) {
+            if (!payload.empty()) throw std::invalid_argument("Expected empty payload");
+            const auto saved = credentialStore.load();
+            if (!saved.has_value()) return Json{{"signedIn", false}};
+            return Json{{"signedIn", true},
+                        {"email", saved->email},
+                        {"displayName", saved->displayName},
+                        {"deviceId", saved->deviceId},
+                        {"etag", profileEtag}};
+        });
+        router.register_command("auth-start-pkce", [this](const Json&) {
+            dyslexia_reader::common::CurlHttpTransport transport;
+            dyslexia_reader::common::PkceAuthClient authClient(
+                transport, mac_platform_base_url(), mac_web_base_url());
+            NSString* hostName = [[NSHost currentHost] localizedName];
+            std::string devName = hostName
+                ? std::string("macOS — ") + [hostName UTF8String]
+                : std::string("macOS Desktop");
+            const auto session = authClient.run_loopback_sign_in(
+                [](const std::string& url) {
+                    NSString* nsUrl = [NSString stringWithUTF8String:url.c_str()];
+                    NSURL* target = nsUrl ? [NSURL URLWithString:nsUrl] : nil;
+                    if (!target || ![[NSWorkspace sharedWorkspace] openURL:target]) {
+                        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                                          "Could not open system browser for PKCE sign-in");
+                    }
+                },
+                devName, "macOS");
+            (void)credentialStore.save(session);
+            return Json{{"signedIn", true},
+                        {"email", session.email},
+                        {"displayName", session.displayName},
+                        {"deviceId", session.deviceId}};
+        });
+        router.register_command("auth-sign-out", [this](const Json& payload) {
+            if (!payload.empty()) throw std::invalid_argument("Expected empty payload");
+            credentialStore.clear();
+            profileEtag.clear();
+            return Json{{"signedIn", false}};
+        });
+        router.register_command("profile-sync", [this](const Json& payload) {
+            auto saved = credentialStore.load();
+            if (!saved.has_value()) {
+                throw ReaderError(ReaderErrorCode::NetworkFailed,
+                                  "Sign in with PKCE first to sync your profile");
+            }
+            const std::string baseUrl =
+                saved->baseUrl.empty() ? mac_platform_base_url() : saved->baseUrl;
+            dyslexia_reader::common::CurlHttpTransport transport;
+            dyslexia_reader::common::PkceAuthClient authClient(
+                transport, baseUrl, mac_web_base_url());
+            saved = authClient.refresh_if_needed(*saved);
+            if (!saved.has_value()) {
+                credentialStore.clear();
+                throw ReaderError(ReaderErrorCode::NetworkFailed,
+                                  "Session expired or device was revoked; sign in again");
+            }
+            (void)credentialStore.save(*saved);
+            dyslexia_reader::common::ProfileShareClient client(
+                transport, baseUrl, [tok = saved->accessToken] { return tok; });
+            const bool forceOverwrite =
+                payload.contains("forceOverwrite") &&
+                payload.at("forceOverwrite").is_boolean() &&
+                payload.at("forceOverwrite").get<bool>();
+            const std::string direction =
+                payload.contains("direction") && payload.at("direction").is_string()
+                    ? payload.at("direction").get<std::string>()
+                    : "push";
+            if (direction == "pull") {
+                const auto fetched = client.fetch_authenticated_profile();
+                if (fetched.notFound404) {
+                    return Json{{"conflict412", false}, {"notFound", true}, {"etag", ""}};
+                }
+                profileEtag = fetched.etag;
+                store.save(fetched.profile);
+                profile = fetched.profile;
+                return Json{{"conflict412", false},
+                            {"etag", profileEtag},
+                            {"profile", profile_json(fetched.profile)}};
+            }
+            const std::string ifMatch = forceOverwrite ? std::string{} : profileEtag;
+            const auto pushed = client.put_authenticated_profile(profile, ifMatch);
+            profileEtag = pushed.etag;
+            if (pushed.conflict412) {
+                return Json{{"conflict412", true},
+                            {"etag", profileEtag},
+                            {"cloudProfile", profile_json(pushed.profile)}};
+            }
+            return Json{{"conflict412", false},
+                        {"etag", profileEtag},
+                        {"profile", profile_json(pushed.profile)}};
         });
         router.register_command("reader-read-clipboard", [this](const Json& payload) {
             if (!payload.empty()) throw std::invalid_argument("Expected empty payload");
@@ -643,7 +926,9 @@ void bridge_callback(const char* id, const char* request, void* context) {
         }
         const auto command = args[0].get<std::string>();
         const auto requestJson = Json{{"command", args[0]}, {"payload", args[1]}}.dump();
-        if (command == "reader-capture" || command == "reader-open-image" || command == "reader-open-file") {
+        if (command == "reader-capture" || command == "reader-open-image" ||
+            command == "reader-open-file" || command == "auth-start-pkce" ||
+            command == "profile-sync") {
             host.start_ocr(id, requestJson);
             return;
         }

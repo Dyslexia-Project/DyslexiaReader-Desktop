@@ -1,6 +1,8 @@
 #import <AVFoundation/AVFoundation.h>
 #include "dyslexia_reader/mac/cloud_speech.hpp"
 #include "dyslexia_reader/common/cloud_clients.hpp"
+#include "dyslexia_reader/common/credential_store.hpp"
+#include "dyslexia_reader/common/pkce_auth.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -29,6 +31,7 @@ struct MacCloudSpeech::Impl {
     std::size_t nextMark = 0;
     float rate = 1.0f;
     bool discarded = false;
+    bool quotaFallback = false;
     void clear_audio() {
         [player stop]; player = nil;
         result = {}; nextMark = 0; word.reset(); sentence.reset();
@@ -48,10 +51,27 @@ void MacCloudSpeech::start(const SpeechRequest& request) {
     if (base.empty()) base = env("DYSLEXIA_PLATFORM_URL");
     if (base.empty()) base = "http://localhost:8080";
     auto token = env("DYSLEXIA_PLATFORM_API_TOKEN");
+    common::SecureCredentialStore credStore;
+    if (token.empty()) {
+        if (auto saved = credStore.load()) {
+            common::CurlHttpTransport refreshTransport;
+            common::PkceAuthClient authClient(
+                refreshTransport, saved->baseUrl.empty() ? base : saved->baseUrl);
+            if (auto fresh = authClient.refresh_if_needed(*saved)) {
+                if (fresh->accessToken != saved->accessToken) {
+                    (void)credStore.save(*fresh);
+                }
+                token = fresh->accessToken;
+            } else {
+                credStore.clear();
+            }
+        }
+    }
     // Synthesize at normal rate, then adjust playback rate on the native
     // audio clock. Speech marks stay aligned when the user changes speed.
-    CloudSpeechRequest input{request.text, request.selection, request.voiceId, 1.0f};
+    CloudSpeechRequest input{request.text, request.selection, request.voiceId, 1.0f, ""};
     p.discarded = false;
+    p.quotaFallback = false;
     p.error.clear();
     p.pending = std::async(std::launch::async,
         [base = std::move(base), token = std::move(token), input = std::move(input)] {
@@ -86,9 +106,21 @@ void MacCloudSpeech::poll() {
                     throw std::runtime_error("macOS could not play the cloud audio");
                 p.state = "playing";
             }
+        } catch (const ReaderError& e) {
+            if (!p.discarded) {
+                p.clear_audio();
+                p.state = "failed";
+                p.error = e.what();
+                p.quotaFallback =
+                    (e.code() == ReaderErrorCode::QuotaExceededFallback ||
+                     e.code() == ReaderErrorCode::NetworkFailed);
+            }
         } catch (const std::exception& e) {
             if (!p.discarded) {
-                p.clear_audio(); p.state = "failed"; p.error = e.what();
+                p.clear_audio();
+                p.state = "failed";
+                p.error = e.what();
+                p.quotaFallback = true;
             }
         }
     }
@@ -114,4 +146,5 @@ std::optional<dyslexia_reader::TextRange> MacCloudSpeech::sentence() const { ret
 std::optional<dyslexia_reader::TextRange> MacCloudSpeech::word() const { return impl_->word; }
 bool MacCloudSpeech::word_timing() const { return impl_->result.wordTimingReliable; }
 bool MacCloudSpeech::sentence_timing() const { return impl_->result.sentenceTimingReliable; }
+bool MacCloudSpeech::quota_fallback_triggered() const { return impl_->quotaFallback; }
 } // namespace dyslexia_reader::mac

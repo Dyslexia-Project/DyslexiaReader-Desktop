@@ -1,8 +1,11 @@
 #include "dyslexia_reader/common/async_executor.hpp"
 #include "dyslexia_reader/common/bridge_router.hpp"
 #include "dyslexia_reader/common/cloud_clients.hpp"
+#include "dyslexia_reader/common/credential_store.hpp"
+#include "dyslexia_reader/common/pkce_auth.hpp"
 #include "dyslexia_reader/common/profile_store.hpp"
 #include "dyslexia_reader/common/settings_store.hpp"
+#include "dyslexia_reader/common/syllables.hpp"
 #include "dyslexia_reader/common/utf.hpp"
 
 #include <nlohmann/json.hpp>
@@ -488,6 +491,127 @@ void test_bridge_and_async_executor() {
     CHECK(cancelled.result.get());
 }
 
+void test_pkce_etag_quota_fallback_and_syllables() {
+    using namespace dyslexia_reader;
+    using namespace dyslexia_reader::common;
+
+    // RFC 7636 Appendix B SHA-256 PKCE test vector.
+    CHECK(compute_pkce_s256_challenge(
+              "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") ==
+          "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+
+    // Portable credential store JSON round-trip.
+    PortableAuthSession session;
+    session.accessToken = "jwt-access-1";
+    session.refreshToken = "refresh-opaque-1";
+    session.expiresAtEpochSec = 1900000000;
+    session.email = "reader@example.com";
+    session.displayName = "Reader";
+    session.deviceId = "dev-42";
+    session.baseUrl = "https://platform.example.test";
+    const auto serializedSession =
+        SecureCredentialStore::serialize_session(session);
+    const auto parsedSession =
+        SecureCredentialStore::parse_session(serializedSession);
+    CHECK(parsedSession.has_value());
+    CHECK(parsedSession->accessToken == session.accessToken);
+    CHECK(parsedSession->refreshToken == session.refreshToken);
+    CHECK(parsedSession->expiresAtEpochSec == session.expiresAtEpochSec);
+    CHECK(parsedSession->deviceId == session.deviceId);
+
+    // PKCE exchange and refresh_token rotation.
+    FakeHttpTransport authTransport;
+    authTransport.enqueue_response(
+        {200,
+         {},
+         R"({"accessToken":"jwt-a","refreshToken":"ref-a","expiresIn":900,"user":{"email":"u@test.org","displayName":"U"},"deviceId":"d1"})"});
+    authTransport.enqueue_response(
+        {200,
+         {},
+         R"({"accessToken":"jwt-b","refreshToken":"ref-b","expiresIn":900,"user":{"email":"u@test.org","displayName":"U"},"deviceId":"d1"})"});
+    PkceAuthClient authClient(authTransport, "https://platform.example.test");
+    const auto exchanged = authClient.exchange_code(
+        "code-123", "verifier-123", "http://127.0.0.1:43210/callback",
+        "Linux Desktop", "linux");
+    CHECK(exchanged.accessToken == "jwt-a");
+    CHECK(exchanged.refreshToken == "ref-a");
+    CHECK(exchanged.deviceId == "d1");
+    const auto refreshed = authClient.refresh_session(exchanged);
+    CHECK(refreshed.has_value());
+    CHECK(refreshed->accessToken == "jwt-b");
+    CHECK(refreshed->refreshToken == "ref-b");
+
+    // CloudSpeechClient Idempotency-Key + 402 QuotaExceededFallback.
+    FakeHttpTransport quotaTransport;
+    quotaTransport.enqueue_response({402, {}, R"({"error":"quota_exceeded"})"});
+    CloudSpeechClient quotaClient(quotaTransport, "https://platform.example.test",
+                                  [] { return "jwt-b"; },
+                                  SpeechWireFormat::PlatformV1);
+    bool gotQuotaFallback = false;
+    try {
+        (void)quotaClient.synthesize(
+            CloudSpeechRequest{u"Hello", std::nullopt, "en-US-Neural2-F", 1.0F, ""});
+    } catch (const ReaderError& err) {
+        gotQuotaFallback =
+            err.code() == ReaderErrorCode::QuotaExceededFallback;
+    }
+    CHECK(gotQuotaFallback);
+    const auto quotaCalls = quotaTransport.requests();
+    CHECK(quotaCalls.size() == 1);
+    CHECK(quotaCalls[0].headers.count("Idempotency-Key") == 1);
+    CHECK(!quotaCalls[0].headers.at("Idempotency-Key").empty());
+
+    // ProfileShareClient authenticated GET/PUT with ETag & 412 conflict.
+    FakeHttpTransport syncTransport;
+    ReadingProfile baseProfile;
+    const auto profileJson = ProfileShareClient::serialize_profile(baseProfile);
+    syncTransport.enqueue_response({200, {{"ETag", "\"etag-v1\""}}, profileJson});
+    syncTransport.enqueue_response({412, {}, R"({"error":"precondition_failed"})"});
+    ProfileShareClient syncClient(syncTransport, "https://platform.example.test",
+                                  [] { return "jwt-b"; });
+    const auto fetched = syncClient.fetch_authenticated_profile();
+    CHECK(!fetched.conflict412);
+    CHECK(!fetched.notFound404);
+    CHECK(fetched.etag == "\"etag-v1\"");
+    const auto conflicted =
+        syncClient.put_authenticated_profile(baseProfile, "\"etag-v0\"");
+    CHECK(conflicted.conflict412);
+    const auto syncCalls = syncTransport.requests();
+    CHECK(syncCalls.size() == 2);
+    CHECK(syncCalls[1].headers.at("If-Match") == "\"etag-v0\"");
+
+    // Multipart document extraction client.
+    FakeHttpTransport multipartTransport;
+    multipartTransport.enqueue_response(
+        {200,
+         {},
+         R"({"schemaVersion":1,"sourceType":"PDF","extractionEngine":"pdfbox-layout","language":"ro-RO","pageCount":2,"rawText":"Pagina 1\n\nPagina 2","reconstructedText":"Pagina 1\n\nPagina 2","overallConfidence":0.99,"pages":[{"pageNumber":1,"text":"Pagina 1","confidence":0.99},{"pageNumber":2,"text":"Pagina 2","confidence":0.99}],"wordSpans":[]})"});
+    DocumentExtractionClient multipartClient(
+        multipartTransport, "https://platform.example.test",
+        [] { return "jwt-b"; });
+    DocumentExtractionRequest mpReq;
+    mpReq.fileName = "lecture.pdf";
+    mpReq.mimeType = "application/pdf";
+    mpReq.language = "ro-RO";
+    mpReq.bytes = {'%', 'P', 'D', 'F'};
+    const auto mpRes = multipartClient.extract_multipart(mpReq);
+    CHECK(mpRes.pageCount == 2);
+    CHECK(mpRes.pages.size() == 2);
+    const auto mpCalls = multipartTransport.requests();
+    CHECK(mpCalls.size() == 1);
+    CHECK(mpCalls[0].headers.at("Content-Type").find("multipart/form-data; boundary=") == 0);
+    CHECK(mpCalls[0].body.find("filename=\"lecture.pdf\"") != std::string::npos);
+
+    // EN/RO UTF-8 syllable splitting.
+    const auto enSyllables = split_syllables_utf8("reading");
+    CHECK(enSyllables.size() == 2);
+    const auto roSyllables = split_syllables_utf8("universitate");
+    CHECK(roSyllables.size() >= 4);
+    const auto roDiacritic =
+        format_syllables_utf8("cuno\xC8\x99tin\xC8\x9Be", "-");
+    CHECK(roDiacritic.find('-') != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -497,6 +621,7 @@ int main() {
     test_cloud_speech_contract();
     test_profile_share_and_document_clients();
     test_bridge_and_async_executor();
+    test_pkce_etag_quota_fallback_and_syllables();
     std::cout << "common_smoke: all checks passed\n";
     return 0;
 }

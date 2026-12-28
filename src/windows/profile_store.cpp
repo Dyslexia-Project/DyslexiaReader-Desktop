@@ -439,6 +439,10 @@ DesktopUiState JsonReadingProfileStore::load_ui_state() const {
                 it != doc.end() && it->is_boolean()) {
                 state.profileSyncDirty = it->get<bool>();
             }
+            if (const auto it = doc.find("usabilityStudyOptIn");
+                it != doc.end() && it->is_boolean()) {
+                state.usabilityStudyOptIn = it->get<bool>();
+            }
         }
     } catch (const std::exception&) {
         OutputDebugStringA("Ignored corrupted ui-state.json.\n");
@@ -459,6 +463,7 @@ void JsonReadingProfileStore::save_ui_state(const DesktopUiState& state) const {
         {"appendNextSnip", state.appendNextSnip},
         {"profileEtag", state.profileEtag},
         {"profileSyncDirty", state.profileSyncDirty},
+        {"usabilityStudyOptIn", state.usabilityStudyOptIn},
     };
     write_json_atomic(ui_state_path(), payload);
 }

@@ -164,6 +164,15 @@ public:
         std::function<void(const ReadingDocument&, const std::string&)> cb) {
         onCloudSpeechStarted_ = std::move(cb);
     }
+    void set_on_toggle_usability_study_requested(std::function<void()> cb) {
+        onToggleUsabilityStudyRequested_ = std::move(cb);
+    }
+    void set_is_usability_study_enabled(std::function<bool()> cb) {
+        isUsabilityStudyEnabled_ = std::move(cb);
+    }
+    void set_on_export_usability_study_requested(std::function<void()> cb) {
+        onExportUsabilityStudyRequested_ = std::move(cb);
+    }
 
     bool navigate_page(int delta);
     bool toggle_reconstructed_word_at_selection();
@@ -430,6 +439,9 @@ private:
     std::function<bool()> onBeforeCloudSpeech_;
     std::function<void(const ReadingDocument&, const std::string&)>
         onCloudSpeechStarted_;
+    std::function<void()> onToggleUsabilityStudyRequested_;
+    std::function<bool()> isUsabilityStudyEnabled_;
+    std::function<void()> onExportUsabilityStudyRequested_;
     std::wstring statusOverrideLabel_;
 
     std::pair<float, float> text_column_metrics() const;

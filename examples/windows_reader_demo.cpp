@@ -34,6 +34,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -1114,6 +1115,62 @@ public:
         authSession_ = WindowsPkceAuthClient::load_session_dpapi();
     }
 
+    bool is_usability_study_enabled() const noexcept {
+        return uiState_.usabilityStudyOptIn;
+    }
+
+    void toggle_usability_study() {
+        uiState_.usabilityStudyOptIn = !uiState_.usabilityStudyOptIn;
+        studyTtsPlays_ = 0;
+        studyWordsSpoken_ = 0;
+        studyWordLookups_ = 0;
+        studyStartTickMs_ = GetTickCount64();
+        persist_ui_state();
+        tray_.show_notification(
+            L"Usability Study Mode",
+            uiState_.usabilityStudyOptIn
+                ? L"Opt-in local anonymous study counters enabled (zero PII, zero text saved)."
+                : L"Usability study mode disabled and counters cleared.",
+            false);
+    }
+
+    void record_study_tts_play(std::size_t wordCount) {
+        if (!uiState_.usabilityStudyOptIn) return;
+        ++studyTtsPlays_;
+        studyWordsSpoken_ += wordCount;
+    }
+
+    void export_usability_study_json() {
+        if (!uiState_.usabilityStudyOptIn) {
+            return;
+        }
+        const auto elapsedSec =
+            std::max<ULONGLONG>(1, (GetTickCount64() - studyStartTickMs_) / 1000);
+        const auto outPath =
+            profileStore_.profile_path().parent_path() / L"usability-study-report.json";
+        const auto& p = renderer_.profile();
+        std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+        if (out.is_open()) {
+            out << "{\n"
+                << "  \"schemaVersion\": 1,\n"
+                << "  \"privacyGuarantee\": \"Anonymous local-only metrics; zero PII and zero document text.\",\n"
+                << "  \"sessionSeconds\": " << elapsedSec << ",\n"
+                << "  \"ttsPlays\": " << studyTtsPlays_ << ",\n"
+                << "  \"wordsSpoken\": " << studyWordsSpoken_ << ",\n"
+                << "  \"wordLookups\": " << studyWordLookups_ << ",\n"
+                << "  \"fontSizePt\": " << p.fontSizePt << ",\n"
+                << "  \"lineWidthCh\": " << p.lineWidthCh << ",\n"
+                << "  \"bionicReading\": " << (p.aids.bionicReading ? "true" : "false") << ",\n"
+                << "  \"readingRuler\": " << (p.aids.readingRuler ? "true" : "false") << ",\n"
+                << "  \"bimodalHighlighting\": " << (p.aids.bimodalHighlighting ? "true" : "false") << "\n"
+                << "}\n";
+            out.close();
+            tray_.show_notification(
+                L"Usability Study Exported",
+                L"Saved anonymous report to " + outPath.wstring(), false);
+        }
+    }
+
     std::wstring signed_in_label() const {
         if (!authSession_.has_value()) {
             return {};
@@ -2009,6 +2066,10 @@ private:
     HWND lastExternalWindow_ = nullptr;
     SavedCompanionState savedCompanion_{};
     bool showingWelcomeDoc_ = true;
+    std::size_t studyTtsPlays_ = 0;
+    std::size_t studyWordsSpoken_ = 0;
+    std::size_t studyWordLookups_ = 0;
+    ULONGLONG studyStartTickMs_ = GetTickCount64();
 };
 
 bool has_minimized_flag(PWSTR cmdLine) {
@@ -2038,8 +2099,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
             rawCloudClient = std::make_unique<WindowsCloudSpeechClient>(
                 WindowsPlatformProfileClient::default_platform_base_url(),
                 []() -> std::string {
-                    const auto session =
-                        WindowsPkceAuthClient::load_session_dpapi();
+                    auto session = WindowsPkceAuthClient::load_session_dpapi();
+                    if (!session.has_value()) {
+                        return std::string{};
+                    }
+                    WindowsPkceAuthClient authClient;
+                    session = authClient.refresh_session_if_needed(*session);
                     return session.has_value() ? session->accessToken
                                                : std::string{};
                 });
@@ -2159,8 +2224,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         });
         renderer.set_on_cloud_speech_started(
             [&coordinator](const ReadingDocument& doc, const std::string& voiceId) {
+                coordinator.record_study_tts_play(doc.words.size());
                 coordinator.prefetch_next_page_tts(doc, voiceId);
             });
+        renderer.set_on_toggle_usability_study_requested(
+            [&coordinator]() { coordinator.toggle_usability_study(); });
+        renderer.set_is_usability_study_enabled(
+            [&coordinator]() { return coordinator.is_usability_study_enabled(); });
+        renderer.set_on_export_usability_study_requested(
+            [&coordinator]() { coordinator.export_usability_study_json(); });
 
         renderer.create_reader_window(instance);
         renderer.set_language(initialUiState.language);

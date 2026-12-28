@@ -37,6 +37,8 @@ struct WordDefinitionEntry {
 struct WordLookupResult {
     std::string word;
     std::string phonetic;
+    std::string syllables;
+    std::size_t syllableCount = 0;
     std::vector<WordDefinitionEntry> definitions;
     std::vector<std::string> synonyms;
     std::string errorMessage;

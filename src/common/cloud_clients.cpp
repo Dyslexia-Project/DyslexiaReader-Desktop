@@ -1,5 +1,6 @@
 #include "dyslexia_reader/common/cloud_clients.hpp"
 
+#include "dyslexia_reader/common/pkce_auth.hpp"
 #include "dyslexia_reader/common/utf.hpp"
 
 #include <curl/curl.h>
@@ -302,9 +303,31 @@ CloudSpeechResult CloudSpeechClient::synthesize(
     http.method = "POST";
     http.url = endpoint_;
     http.body = payload.dump();
-    const auto response =
-        send_json(transport_, std::move(http), tokenProvider_,
-                  kMaxSpeechResponseBytes);
+    const std::string idempotencyKey =
+        request.idempotencyKey.empty()
+            ? sha256_hex(request.voiceId + "|" + std::to_string(request.rate) +
+                         "|" + text)
+            : request.idempotencyKey;
+    http.headers.emplace("Idempotency-Key", idempotencyKey);
+    add_authorization(http, tokenProvider_);
+    http.headers.emplace("Content-Type", "application/json; charset=utf-8");
+    http.maxResponseBytes = kMaxSpeechResponseBytes;
+    const auto response = transport_.send(http);
+    if (response.body.size() > kMaxSpeechResponseBytes) {
+        network_error("Service response exceeded the configured size limit");
+    }
+    if (response.statusCode == 402 || response.statusCode == 429 ||
+        response.statusCode == 503 ||
+        response.body.find("\"LOCAL_TTS\"") != std::string::npos) {
+        throw ReaderError(ReaderErrorCode::QuotaExceededFallback,
+                          "Cloud TTS quota or capacity reached (HTTP " +
+                              std::to_string(response.statusCode) +
+                              "); switching to local voice");
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+        network_error("Service returned HTTP " +
+                      std::to_string(response.statusCode));
+    }
 
     Json root;
     try {
@@ -622,37 +645,81 @@ ReadingProfile ProfileShareClient::fetch_profile(const std::string& shareCode) {
     return parse_profile(response.body);
 }
 
-DocumentExtractionClient::DocumentExtractionClient(
-    IHttpTransport& transport, std::string baseUrl,
-    BearerTokenProvider tokenProvider)
-    : transport_(transport),
-      endpoint_(normalize_base_url(std::move(baseUrl)) +
-                "/api/v1/documents/extract"),
-      tokenProvider_(std::move(tokenProvider)) {}
-
-DocumentExtractionResult DocumentExtractionClient::extract(
-    const DocumentExtractionRequest& request) {
-    if (request.fileName.empty() || request.fileName.size() > 255 ||
-        request.mimeType.empty() || request.mimeType.size() > 128 ||
-        request.language.empty() || request.language.size() > 64 ||
-        request.bytes.empty() || request.bytes.size() > kMaxDocumentBytes) {
-        throw ReaderError(ReaderErrorCode::NetworkFailed,
-                          "Document extraction request is outside supported bounds");
+SyncedProfileResult ProfileShareClient::fetch_authenticated_profile() {
+    HttpRequest request;
+    request.method = "GET";
+    request.url = baseUrl_ + "/api/v1/profiles/me";
+    request.maxResponseBytes = 512U * 1024U;
+    add_authorization(request, tokenProvider_);
+    const auto response = transport_.send(request);
+    if (response.body.size() > request.maxResponseBytes) {
+        network_error("Profile response exceeded the configured size limit");
     }
-    const Json payload{{"fileName", request.fileName},
-                       {"mimeType", request.mimeType},
-                       {"language", request.language},
-                       {"contentBase64", encode_base64(request.bytes)}};
-    HttpRequest http;
-    http.method = "POST";
-    http.url = endpoint_;
-    http.body = payload.dump();
-    const auto response =
-        send_json(transport_, std::move(http), tokenProvider_,
-                  kMaxDocumentResponseBytes);
+    if (response.statusCode == 404) {
+        SyncedProfileResult missing;
+        missing.notFound404 = true;
+        return missing;
+    }
+    if (response.statusCode != 200) {
+        network_error("Authenticated profile GET returned HTTP " +
+                      std::to_string(response.statusCode));
+    }
+    SyncedProfileResult out;
+    out.profile = parse_profile(response.body);
+    if (const auto it = response.headers.find("etag");
+        it != response.headers.end()) {
+        out.etag = it->second;
+    } else if (const auto it2 = response.headers.find("ETag");
+               it2 != response.headers.end()) {
+        out.etag = it2->second;
+    }
+    return out;
+}
+
+SyncedProfileResult ProfileShareClient::put_authenticated_profile(
+    const ReadingProfile& profile, const std::string& ifMatchEtag) {
+    HttpRequest request;
+    request.method = "PUT";
+    request.url = baseUrl_ + "/api/v1/profiles/me";
+    request.body = serialize_profile(profile);
+    request.maxResponseBytes = 512U * 1024U;
+    add_authorization(request, tokenProvider_);
+    request.headers.emplace("Content-Type", "application/json; charset=utf-8");
+    if (!ifMatchEtag.empty()) {
+        request.headers.emplace("If-Match", ifMatchEtag);
+    }
+    const auto response = transport_.send(request);
+    if (response.body.size() > request.maxResponseBytes) {
+        network_error("Profile response exceeded the configured size limit");
+    }
+    if (response.statusCode == 412) {
+        SyncedProfileResult latest = fetch_authenticated_profile();
+        latest.conflict412 = true;
+        return latest;
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+        network_error("Authenticated profile PUT returned HTTP " +
+                      std::to_string(response.statusCode));
+    }
+    SyncedProfileResult out;
+    out.profile = response.body.empty() ? profile : parse_profile(response.body);
+    if (const auto it = response.headers.find("etag");
+        it != response.headers.end()) {
+        out.etag = it->second;
+    } else if (const auto it2 = response.headers.find("ETag");
+               it2 != response.headers.end()) {
+        out.etag = it2->second;
+    }
+    return out;
+}
+
+namespace {
+
+DocumentExtractionResult parse_document_extraction_json(
+    const std::string& body) {
     Json root;
     try {
-        root = Json::parse(response.body);
+        root = Json::parse(body);
     } catch (const Json::exception& exception) {
         network_error(std::string("Invalid document extraction JSON: ") +
                       exception.what());
@@ -736,6 +803,118 @@ DocumentExtractionResult DocumentExtractionClient::extract(
              correction_kind(span.at("correctionKind").get<std::string>())});
     }
     return result;
+}
+
+}  // namespace
+
+DocumentExtractionClient::DocumentExtractionClient(
+    IHttpTransport& transport, std::string baseUrl,
+    BearerTokenProvider tokenProvider)
+    : transport_(transport),
+      endpoint_(normalize_base_url(std::move(baseUrl)) +
+                "/api/v1/documents/extract"),
+      tokenProvider_(std::move(tokenProvider)) {}
+
+DocumentExtractionResult DocumentExtractionClient::extract(
+    const DocumentExtractionRequest& request) {
+    if (request.fileName.empty() || request.fileName.size() > 255 ||
+        request.mimeType.empty() || request.mimeType.size() > 128 ||
+        request.language.empty() || request.language.size() > 64 ||
+        request.bytes.empty() || request.bytes.size() > kMaxDocumentBytes) {
+        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                          "Document extraction request is outside supported bounds");
+    }
+    const Json payload{{"fileName", request.fileName},
+                       {"mimeType", request.mimeType},
+                       {"language", request.language},
+                       {"contentBase64", encode_base64(request.bytes)}};
+    HttpRequest http;
+    http.method = "POST";
+    http.url = endpoint_;
+    http.body = payload.dump();
+    const auto response =
+        send_json(transport_, std::move(http), tokenProvider_,
+                  kMaxDocumentResponseBytes);
+    return parse_document_extraction_json(response.body);
+}
+
+DocumentExtractionResult DocumentExtractionClient::extract_multipart(
+    const DocumentExtractionRequest& request,
+    const std::string& model,
+    const std::string& imageType) {
+    if (request.fileName.empty() || request.fileName.size() > 255 ||
+        request.mimeType.empty() || request.mimeType.size() > 128 ||
+        request.language.empty() || request.language.size() > 64 ||
+        request.bytes.empty() || request.bytes.size() > kMaxDocumentBytes) {
+        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                          "Document extraction request is outside supported bounds");
+    }
+
+    std::string safeFileName;
+    safeFileName.reserve(request.fileName.size());
+    for (const char ch : request.fileName) {
+        if (ch != '"' && ch != '\r' && ch != '\n') {
+            safeFileName.push_back(ch);
+        }
+    }
+    if (safeFileName.empty()) {
+        safeFileName = "document.bin";
+    }
+
+    const std::string boundary = "----DyslexiaReaderBoundary7MA4YWxkTrZu0gW";
+    std::string body;
+    body.reserve(request.bytes.size() + 1024U);
+
+    auto appendField = [&](const std::string& name, const std::string& value) {
+        body += "--" + boundary + "\r\n";
+        body += "Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n";
+        body += value + "\r\n";
+    };
+    appendField("language", request.language);
+    if (!model.empty()) {
+        appendField("model", model);
+    }
+    if (!imageType.empty()) {
+        appendField("imageType", imageType);
+    }
+    body += "--" + boundary + "\r\n";
+    body += "Content-Disposition: form-data; name=\"file\"; filename=\"" +
+            safeFileName + "\"\r\n";
+    body += "Content-Type: " + request.mimeType + "\r\n\r\n";
+    body.append(reinterpret_cast<const char*>(request.bytes.data()),
+                request.bytes.size());
+    body += "\r\n--" + boundary + "--\r\n";
+
+    HttpRequest http;
+    http.method = "POST";
+    http.url = endpoint_;
+    http.body = std::move(body);
+    http.timeoutMilliseconds = 45000;
+    http.maxResponseBytes = kMaxDocumentResponseBytes;
+    add_authorization(http, tokenProvider_);
+    http.headers.emplace("Content-Type",
+                         "multipart/form-data; boundary=" + boundary);
+    http.headers.emplace(
+        "Idempotency-Key",
+        sha256_hex(safeFileName + "|" + request.language + "|" + model + "|" +
+                   std::string_view(
+                       reinterpret_cast<const char*>(request.bytes.data()),
+                       request.bytes.size())));
+
+    const auto response = transport_.send(http);
+    if (response.body.size() > kMaxDocumentResponseBytes) {
+        network_error("Service response exceeded the configured size limit");
+    }
+    if (response.statusCode == 402 || response.statusCode == 429) {
+        throw ReaderError(ReaderErrorCode::QuotaExceededFallback,
+                          "Cloud OCR quota reached (HTTP " +
+                              std::to_string(response.statusCode) + ")");
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+        network_error("Document extraction returned HTTP " +
+                      std::to_string(response.statusCode));
+    }
+    return parse_document_extraction_json(response.body);
 }
 
 }  // namespace dyslexia_reader::common

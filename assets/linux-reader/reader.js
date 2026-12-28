@@ -30,6 +30,12 @@
     chooseFile: "reader-choose-file",
     saveProfile: "reader-save-profile",
     setFocus: "reader-set-focus",
+    setPage: "reader-set-page",
+    wordSyllables: "word-syllables",
+    authGetSession: "auth-get-session",
+    authStartPkce: "auth-start-pkce",
+    authSignOut: "auth-sign-out",
+    profileSync: "profile-sync",
     voices: "speech-get-voices",
     speechStart: "speech-start",
     speechPause: "speech-pause",
@@ -138,7 +144,7 @@
       let rendered;
       if (chip && chip.start === start && chip.end === end) {
         const label = chip.reconstructedText;
-        rendered = `<button type="button" class="reconstructed-word-chip" contenteditable="false" tabindex="0" title="Original OCR fragments: ${escapeHtml(chip.literalText)}" aria-label="Reconstructed word ${escapeHtml(label)}. Original fragments: ${escapeHtml(chip.literalText)}">${bionic ? bionicMarkup(label) : escapeHtml(label)}</button>`;
+        rendered = `<button type="button" class="reconstructed-word-chip" contenteditable="false" tabindex="0" data-literal="${escapeHtml(chip.literalText)}" data-reconstructed="${escapeHtml(label)}" data-showing-literal="false" title="Original OCR fragments: ${escapeHtml(chip.literalText)}" aria-label="Reconstructed word ${escapeHtml(label)}. Original fragments: ${escapeHtml(chip.literalText)}">${bionic ? bionicMarkup(label) : escapeHtml(label)}</button>`;
         chipIndex += 1;
       } else {
         const segment = source.slice(start, end);
@@ -226,6 +232,45 @@
     };
   }
 
+  function createUsabilityStudyRecorder() {
+    let enabled = false;
+    const events = [];
+    const sessionId = `study-${Date.now().toString(36)}`;
+    return {
+      isEnabled: () => enabled,
+      setEnabled(nextEnabled) {
+        enabled = Boolean(nextEnabled);
+        if (enabled) {
+          events.push({ type: "study_opt_in", ts: Date.now() });
+        }
+      },
+      record(type, meta = {}) {
+        if (!enabled) return;
+        const safeMeta = {};
+        for (const [key, value] of Object.entries(meta)) {
+          if (typeof value === "number" || typeof value === "boolean") {
+            safeMeta[key] = value;
+          } else if (typeof value === "string" &&
+                     ["theme", "fontFamily", "direction"].includes(key)) {
+            safeMeta[key] = value;
+          }
+        }
+        events.push({ type: String(type), ts: Date.now(), meta: safeMeta });
+      },
+      snapshot() {
+        return {
+          schemaVersion: 1,
+          sessionId,
+          optIn: enabled,
+          piiIncluded: false,
+          documentTextIncluded: false,
+          eventCount: events.length,
+          events: events.slice()
+        };
+      }
+    };
+  }
+
   function initialize() {
     const byId = (id) => document.getElementById(id);
     const controls = {
@@ -250,11 +295,27 @@
     const status = byId("status");
     const speechStatus = byId("speech-status");
     const emptyState = byId("empty-state");
+    const paginationBar = byId("pagination-bar");
+    const prevPageButton = byId("prev-page-button");
+    const nextPageButton = byId("next-page-button");
+    const pageIndicator = byId("page-indicator");
+    const wordInsightBar = byId("word-insight-bar");
+    const wordInsightText = byId("word-insight-text");
+    const wordInsightClose = byId("word-insight-close");
+    const accountStatus = byId("account-status");
+    const pkceSigninButton = byId("pkce-signin-button");
+    const pkceSignoutButton = byId("pkce-signout-button");
+    const syncProfileButton = byId("sync-profile-button");
+    const studyOptinCheckbox = byId("study-optin");
+    const exportStudyButton = byId("export-study-button");
+    const studyRecorder = createUsabilityStudyRecorder();
     let profile = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
     let focusMode = false;
     let saveTimer = 0;
     let renderedMarkup = null;
     let reconstructedWords = [];
+    let currentPageIndex = 0;
+    let currentPageCount = 1;
     let activeHighlights = { sentence: null, word: null };
     let spokenText = null;
     let speechCapabilities = { wordTiming: false, sentenceTiming: false };
@@ -284,12 +345,46 @@
         bridge(COMMANDS.speechStop).catch((error) => setStatus(error.message));
       }
     };
+    const updatePagination = (pageIndex, pageCount) => {
+      currentPageCount = Math.max(1, Number(pageCount) || 1);
+      currentPageIndex = Math.max(0, Math.min(currentPageCount - 1, Number(pageIndex) || 0));
+      if (paginationBar) {
+        paginationBar.hidden = currentPageCount <= 1;
+        pageIndicator.textContent = `Page ${currentPageIndex + 1} of ${currentPageCount}`;
+        prevPageButton.disabled = currentPageIndex <= 0;
+        nextPageButton.disabled = currentPageIndex + 1 >= currentPageCount;
+      }
+    };
+    const updateAccountUi = (session) => {
+      if (!accountStatus) return;
+      const signedIn = Boolean(session?.signedIn);
+      accountStatus.textContent = signedIn
+        ? `Signed in: ${session.displayName || session.email || "Platform account"}`
+        : "Not signed in";
+      pkceSignoutButton.disabled = !signedIn;
+      syncProfileButton.disabled = !signedIn;
+    };
+    const inspectWordSyllables = async (word, extraNote = "") => {
+      const cleaned = String(word || "").replace(/^[^\p{L}\p{M}]+|[^\p{L}\p{M}]+$/gu, "");
+      if (!cleaned || !wordInsightBar) return;
+      try {
+        const res = await bridge(COMMANDS.wordSyllables, { word: cleaned });
+        const suffix = extraNote ? ` (${extraNote})` : "";
+        wordInsightText.textContent =
+          `Syllables for "${res.word}": ${res.syllables} [${res.count}]${suffix}`;
+        wordInsightBar.hidden = false;
+        studyRecorder.record("word_syllables_inspected", { count: Number(res.count) || 1 });
+      } catch (error) {
+        setStatus(error.message);
+      }
+    };
     const setDocument = (nextDocument) => {
       const text = typeof nextDocument?.text === "string"
         ? nextDocument.text : "";
       stopIfTextChanged(text);
       reconstructedWords = Array.isArray(nextDocument?.reconstructedWords)
         ? nextDocument.reconstructedWords : [];
+      updatePagination(nextDocument?.pageIndex ?? 0, nextDocument?.pageCount ?? 1);
       activeHighlights = { sentence: null, word: null };
       renderedMarkup = null;
       content.textContent = text;
@@ -346,6 +441,12 @@
       saveTimer = window.setTimeout(async () => {
         try {
           await bridge(COMMANDS.saveProfile, { profile });
+          studyRecorder.record("profile_saved", {
+            fontFamily: profile.fontFamily,
+            fontSizePt: profile.fontSizePt,
+            theme: profile.theme,
+            bionicReading: profile.aids.bionicReading
+          });
           setStatus("Reading profile saved on this device.");
         } catch (error) {
           setStatus(error.message);
@@ -391,6 +492,120 @@
       updateEmptyState();
     });
     content.addEventListener("blur", renderContent);
+    content.addEventListener("click", (event) => {
+      const chip = event.target?.closest?.(".reconstructed-word-chip");
+      if (!chip) return;
+      event.preventDefault();
+      const showingLiteral = chip.dataset.showingLiteral === "true";
+      const nextLiteral = !showingLiteral;
+      chip.dataset.showingLiteral = String(nextLiteral);
+      const shownText = nextLiteral ? chip.dataset.literal : chip.dataset.reconstructed;
+      chip.innerHTML = profile.aids.bionicReading
+        ? bionicMarkup(shownText)
+        : escapeHtml(shownText);
+      inspectWordSyllables(
+        chip.dataset.reconstructed,
+        nextLiteral
+          ? `showing literal OCR: "${chip.dataset.literal}"`
+          : `literal OCR: "${chip.dataset.literal}"`
+      );
+    });
+    content.addEventListener("dblclick", () => {
+      const selected = window.getSelection ? String(window.getSelection()).trim() : "";
+      if (selected && !/\s/u.test(selected)) {
+        inspectWordSyllables(selected);
+      }
+    });
+    if (wordInsightClose) {
+      wordInsightClose.addEventListener("click", () => {
+        wordInsightBar.hidden = true;
+      });
+    }
+    const navigatePage = async (nextIndex) => {
+      try {
+        const result = await bridge(COMMANDS.setPage, { pageIndex: nextIndex });
+        setDocument(result);
+        studyRecorder.record("page_changed", { pageIndex: nextIndex });
+        setStatus(`Showing page ${(result.pageIndex ?? 0) + 1} of ${result.pageCount ?? 1}.`);
+      } catch (error) {
+        setStatus(error.message);
+      }
+    };
+    if (prevPageButton && nextPageButton) {
+      prevPageButton.addEventListener("click", () => navigatePage(currentPageIndex - 1));
+      nextPageButton.addEventListener("click", () => navigatePage(currentPageIndex + 1));
+    }
+    if (pkceSigninButton) {
+      pkceSigninButton.addEventListener("click", async () => {
+        setStatus("Opening browser for PKCE sign-in…");
+        try {
+          const session = await bridge(COMMANDS.authStartPkce);
+          updateAccountUi(session);
+          setStatus("Signed in to Dyslexia Reader Platform.");
+        } catch (error) {
+          setStatus(error.message);
+        }
+      });
+    }
+    if (pkceSignoutButton) {
+      pkceSignoutButton.addEventListener("click", async () => {
+        try {
+          const session = await bridge(COMMANDS.authSignOut);
+          updateAccountUi(session);
+          setStatus("Signed out from this device.");
+        } catch (error) {
+          setStatus(error.message);
+        }
+      });
+    }
+    if (syncProfileButton) {
+      syncProfileButton.addEventListener("click", async () => {
+        setStatus("Syncing reading profile with Platform…");
+        try {
+          const result = await bridge(COMMANDS.profileSync, { direction: "push" });
+          if (result.conflict412) {
+            const keepLocal = window.confirm(
+              "Profile conflict (HTTP 412): a newer profile exists in the cloud.\n\nClick OK to keep your local profile and overwrite cloud, or Cancel to pull the cloud profile."
+            );
+            if (keepLocal) {
+              await bridge(COMMANDS.profileSync, {
+                direction: "push",
+                forceOverwrite: true
+              });
+              setStatus("Kept local reading profile and updated cloud.");
+            } else {
+              const pulled = await bridge(COMMANDS.profileSync, { direction: "pull" });
+              if (pulled.profile) {
+                applyProfile(pulled.profile);
+              }
+              setStatus("Applied cloud reading profile to this device.");
+            }
+          } else {
+            setStatus("Reading profile synced with Platform.");
+          }
+          studyRecorder.record("profile_synced", { conflict: Boolean(result.conflict412) });
+        } catch (error) {
+          setStatus(error.message);
+        }
+      });
+    }
+    if (studyOptinCheckbox && exportStudyButton) {
+      studyOptinCheckbox.addEventListener("change", () => {
+        studyRecorder.setEnabled(studyOptinCheckbox.checked);
+        exportStudyButton.disabled = !studyOptinCheckbox.checked;
+        setStatus(studyOptinCheckbox.checked
+          ? "Anonymous local usability study mode enabled (zero PII, zero text)."
+          : "Local usability study mode disabled.");
+      });
+      exportStudyButton.addEventListener("click", () => {
+        const payload = JSON.stringify(studyRecorder.snapshot(), null, 2);
+        const link = document.createElement("a");
+        link.href = `data:application/json;charset=utf-8,${encodeURIComponent(payload)}`;
+        link.download = `dyslexia-study-${Date.now()}.json`;
+        link.click();
+        setStatus("Exported anonymous local usability study JSON.");
+      });
+    }
     content.addEventListener("keydown", (event) => {
       if (!profile.aids.readingRuler || !event.altKey ||
           (event.key !== "ArrowUp" && event.key !== "ArrowDown")) {
@@ -575,6 +790,10 @@
       }
     }).catch((error) => setStatus(error.message));
 
+    bridge(COMMANDS.authGetSession)
+      .then((session) => updateAccountUi(session))
+      .catch(() => updateAccountUi({ signedIn: false }));
+
     bridge(COMMANDS.voices).then((result) => {
       speechCapabilities = {
         wordTiming: Boolean(result.wordTiming),
@@ -652,7 +871,8 @@
     escapeHtml,
     renderDocumentMarkup,
     validateProfile,
-    createMacAction
+    createMacAction,
+    createUsabilityStudyRecorder
   });
 
   if (typeof document !== "undefined") {

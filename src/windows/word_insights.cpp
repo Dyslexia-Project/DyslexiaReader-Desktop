@@ -1,4 +1,5 @@
 ﻿#include "dyslexia_reader/windows/word_insights.hpp"
+#include "dyslexia_reader/common/syllables.hpp"
 #include "theme_palette.hpp"
 
 #include <winhttp.h>
@@ -782,6 +783,9 @@ WordLookupResult FastWordLookupClient::lookup(const std::string& rawWord) {
 
     WordLookupResult result;
     result.word = normalized;
+    const auto syllableParts = common::split_syllables_utf8(normalized);
+    result.syllableCount = syllableParts.size();
+    result.syllables = common::format_syllables_utf8(normalized, " \xC2\xB7 ");
     if (dictRes.ok) {
         parse_dictionary_api_json(dictRes.body, result);
     }
@@ -2001,7 +2005,7 @@ void WordDefinitionWindow::paint_canvas(HDC hdc, const RECT& clientRect) {
             SelectObject(memDc, oldFont);
             curTab.contentHeight = 140;
         } else {
-            // Word header + phonetic
+            // Word header + phonetic + offline syllable breakdown
             {
                 GdiObjectGuard headFont(create_ui_font(26, FW_BOLD));
                 HGDIOBJ oldFont = SelectObject(memDc, headFont.obj);
@@ -2014,8 +2018,32 @@ void WordDefinitionWindow::paint_canvas(HDC hdc, const RECT& clientRect) {
                 const int used = DrawTextW(
                     memDc, header.c_str(), static_cast<int>(header.size()),
                     &hRc, DT_LEFT | DT_WORDBREAK);
-                y += std::max(28, used) + 8;
+                y += std::max(28, used) + 4;
                 SelectObject(memDc, oldFont);
+
+                const std::string sylText =
+                    result.syllables.empty()
+                        ? common::format_syllables_utf8(curTab.queryWord, " \xC2\xB7 ")
+                        : result.syllables;
+                const std::size_t sylCount =
+                    result.syllableCount > 0
+                        ? result.syllableCount
+                        : common::split_syllables_utf8(curTab.queryWord).size();
+                if (!sylText.empty()) {
+                    GdiObjectGuard sylFont(create_ui_font(15, FW_SEMIBOLD));
+                    HGDIOBJ oldSyl = SelectObject(memDc, sylFont.obj);
+                    SetTextColor(memDc, focusCol);
+                    const std::wstring sylLine =
+                        L"Syllables: " + wide_from_utf8(sylText) + L"  (" +
+                        std::to_wstring(sylCount) +
+                        (sylCount == 1 ? L" syllable)" : L" syllables)");
+                    RECT sRc{padX, y, padX + contentW, y + 26};
+                    DrawTextW(memDc, sylLine.c_str(),
+                              static_cast<int>(sylLine.size()), &sRc,
+                              DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    SelectObject(memDc, oldSyl);
+                    y += 26;
+                }
             }
 
             if (curTab.loading) {
