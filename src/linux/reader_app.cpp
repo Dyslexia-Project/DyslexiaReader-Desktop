@@ -626,6 +626,8 @@ struct AppHost {
                         case dyslexia_reader::SpeechEventKind::Failed:
                             playbackState.store(PlaybackState::Failed);
                             break;
+                        case dyslexia_reader::SpeechEventKind::VoiceChanged:
+                            break;
                         case dyslexia_reader::SpeechEventKind::MarkReached:
                             if (event.mark) {
                                 std::lock_guard<std::mutex> lock(
