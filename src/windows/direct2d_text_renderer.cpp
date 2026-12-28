@@ -1,4 +1,7 @@
 #include "dyslexia_reader/windows/direct2d_text_renderer.hpp"
+#include "dyslexia_reader/paragraph_rebuilder.hpp"
+
+#include <shellapi.h>
 #include "dyslexia_reader/windows/in_memory_font_collection.hpp"
 #include "theme_palette.hpp"
 
@@ -339,6 +342,7 @@ HWND Direct2DTextRenderer::create_reader_window(HINSTANCE instance,
         throw ReaderError(ReaderErrorCode::WindowCreationFailed,
                           "Could not create the reader window");
     }
+    DragAcceptFiles(hwnd_, TRUE);
     if (mode_ == ReaderMode::Focus) {
         apply_window_mode();
     }
@@ -577,6 +581,8 @@ void Direct2DTextRenderer::show_shortcut_help_overlay() {
         isRo
             ? L"Captur\u0103 & Acces Rapid:\n"
               L"  \u2022 Ctrl + Shift + R   Decupeaz\u0103 orice zon\u0103 de pe ecran (OCR Offline EN/RO)\n"
+              L"  \u2022 Ctrl + Shift + H   Decupaj scris de m\u00E2n\u0103 (ML OCR) / Ctrl+Shift+A: Adaug\u0103 pagin\u0103\n"
+              L"  \u2022 Ctrl + O / Drop    Deschide fi\u0219ier (.txt, .pdf, .docx, .png, .jpg, .webp)\n"
               L"  \u2022 Ctrl + Shift + V   Cite\u0219te direct textul din Clipboard\n"
               L"  \u2022 Ctrl + Shift + D   Afi\u0219eaz\u0103 / Ascunde fereastra (sau folose\u0219te pastila lateral\u0103)\n\n"
               L"Cele 3 Paradigme Vizuale (Comutare Instantanee):\n"
@@ -592,6 +598,8 @@ void Direct2DTextRenderer::show_shortcut_help_overlay() {
               L"  \u2022 Alt + Sus / Jos    Mut\u0103 rigla de citire (Reading Ruler)"
             : L"Global Capture & Quick Access:\n"
               L"  \u2022 Ctrl + Shift + R   Snip any screen region (Offline EN/RO OCR)\n"
+              L"  \u2022 Ctrl + Shift + H   Handwriting Snip (ML OCR) / Ctrl+Shift+A: Append Next Snip\n"
+              L"  \u2022 Ctrl + O / Drop    Open local file (.txt, .pdf, .docx, .png, .jpg, .webp)\n"
               L"  \u2022 Ctrl + Shift + V   Read plain text directly from Clipboard\n"
               L"  \u2022 Ctrl + Shift + D   Show / Hide reader (or use Quick-Access Edge Pill)\n\n"
               L"3 Ergonomic Window Paradigms (Instant Switch):\n"
@@ -602,7 +610,8 @@ void Direct2DTextRenderer::show_shortcut_help_overlay() {
               L"  \u2022 Ctrl + Shift + T   Toggle Compact vs. Full Toolbar (Hick's Law)\n\n"
               L"Direct Reading, Zoom & Lexical Tools:\n"
               L"  \u2022 Ctrl + Wheel / +/- Instant live font scaling (Ctrl + 0 resets 20 pt)\n"
-              L"  \u2022 Space / Enter      Play or Pause passage / Pronounce selected word\n"
+              L"  \u2022 Space / Enter      Play or Pause passage / Pronounce or toggle ML word\n"
+              L"  \u2022 PgUp / PgDn        Scroll or navigate multi-page documents (Ctrl+PgUp/PgDn)\n"
               L"  \u2022 Right-Click / D    Open Tabbed Dictionary (docked non-occluding)\n"
               L"  \u2022 Alt + Up / Down    Move Reading Ruler line spotlight";
     MessageBoxW(hwnd_, body, title, MB_OK | MB_ICONINFORMATION);
@@ -1680,6 +1689,18 @@ bool Direct2DTextRenderer::handle_navigation_key(WPARAM key) {
             set_compact_toolbar(!compactToolbar_);
             return true;
         }
+        if (!shiftDown && key == 'O' && onOpenFileRequested_) {
+            onOpenFileRequested_();
+            return true;
+        }
+        if (shiftDown && key == 'H' && onHandwritingSnipRequested_) {
+            onHandwritingSnipRequested_();
+            return true;
+        }
+        if (shiftDown && key == 'A' && onToggleAppendSnipRequested_) {
+            onToggleAppendSnipRequested_();
+            return true;
+        }
     }
     const float lineStep =
         dip_from_points(profile_.fontSizePt) * profile_.lineHeight;
@@ -1701,9 +1722,21 @@ bool Direct2DTextRenderer::handle_navigation_key(WPARAM key) {
         }
         return false;
     case VK_PRIOR:
+        if (document_.pages.size() > 1 &&
+            (ctrlDown || viewport_.scrollY <= 1.0F)) {
+            if (navigate_page(-1)) {
+                return true;
+            }
+        }
         scroll_by_delta(-pageStep);
         return true;
     case VK_NEXT:
+        if (document_.pages.size() > 1 &&
+            (ctrlDown || viewport_.scrollY >= max_scroll_y() - 1.0F)) {
+            if (navigate_page(1)) {
+                return true;
+            }
+        }
         scroll_by_delta(pageStep);
         return true;
     case VK_HOME:
@@ -1734,6 +1767,9 @@ bool Direct2DTextRenderer::handle_navigation_key(WPARAM key) {
         return true;
     case VK_RETURN:
         if (selectedWordIndex_.has_value()) {
+            if (toggle_reconstructed_word_at_selection()) {
+                return true;
+            }
             speak_selected_word();
             return true;
         }
@@ -1832,7 +1868,30 @@ LRESULT Direct2DTextRenderer::handle_canvas_message(UINT message, WPARAM wParam,
         SetFocus(canvasHwnd_);
         const int clickX = static_cast<int>(static_cast<SHORT>(LOWORD(lParam)));
         const int clickY = static_cast<int>(static_cast<SHORT>(HIWORD(lParam)));
+        const auto prevSelected = selectedWordIndex_;
         const bool pickedWord = select_word_at_point(clickX, clickY);
+        if (pickedWord && selectedWordIndex_.has_value()) {
+            const auto range = document_.words[*selectedWordIndex_].text;
+            for (const auto& span : document_.reconstructedWords) {
+                if (span.correctionKind == WordCorrectionKind::None) continue;
+                const bool overlaps =
+                    range.start < span.text.start + span.text.length &&
+                    span.text.start < range.start + range.length;
+                if (overlaps) {
+                    if (prevSelected == selectedWordIndex_) {
+                        toggle_reconstructed_word_at_selection();
+                    } else {
+                        std::wstring lit(span.literalText.begin(), span.literalText.end());
+                        std::wstring rec(span.reconstructedText.begin(), span.reconstructedText.end());
+                        statusOverrideLabel_ =
+                            L"ML assist: '" + lit + L"' -> '" + rec +
+                            L"' (click again or Enter to toggle)";
+                        sync_toolbar_controls();
+                    }
+                    break;
+                }
+            }
+        }
         if (profile_.aids.readingRuler) {
             if (!pickedWord) {
                 select_ruler_line_at(clickY);
@@ -1900,6 +1959,20 @@ LRESULT Direct2DTextRenderer::handle_message(UINT message, WPARAM wParam,
         HDC hdc = BeginPaint(hwnd_, &paintStruct);
         paint_toolbar(hdc, paintStruct.rcPaint);
         EndPaint(hwnd_, &paintStruct);
+        return 0;
+    }
+    case WM_DROPFILES: {
+        HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+        const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+        if (count > 0 && onFileDropped_) {
+            const UINT len = DragQueryFileW(hDrop, 0, nullptr, 0);
+            if (len > 0) {
+                std::wstring path(len, L'\0');
+                DragQueryFileW(hDrop, 0, path.data(), len + 1);
+                onFileDropped_(path);
+            }
+        }
+        DragFinish(hDrop);
         return 0;
     }
     case WM_CLOSE:
@@ -2782,10 +2855,11 @@ void Direct2DTextRenderer::sync_toolbar_controls() {
     if (shortcutHintLabel_ != nullptr) {
         SetWindowTextW(
             shortcutHintLabel_,
+            !statusOverrideLabel_.empty() ? statusOverrideLabel_.c_str() :
             !playbackVoiceLabel_.empty() ? playbackVoiceLabel_.c_str() :
             language_ == ReaderLanguage::Romanian
-                ? L"Click-Dr / D: Dic\u021Bionar  \u2022  Ctrl+Roti\u021B\u0103: Zoom  \u2022  Alt+1/2/3: Format  \u2022  F1: Ajutor"
-                : L"R-Click / D: Define  \u2022  Ctrl+Wheel: Zoom  \u2022  Alt+1/2/3: Layout  \u2022  F1: Help");
+                ? L"Click-Dr / D: Dic\u021Bionar  \u2022  Ctrl+O: Fi\u0219ier  \u2022  Alt+1/2/3: Format  \u2022  F1: Ajutor"
+                : L"R-Click / D: Define  \u2022  Ctrl+O: File  \u2022  Alt+1/2/3: Layout  \u2022  F1: Help");
     }
     if (clipboardButton_ != nullptr) {
         EnableWindow(clipboardButton_, onClipboardRequested_ ? TRUE : FALSE);
@@ -2834,6 +2908,11 @@ std::wstring Direct2DTextRenderer::build_reading_stats_text() const {
     const std::size_t wordCount = document_.words.size();
     const bool isRo = (language_ == ReaderLanguage::Romanian);
     std::wostringstream stats;
+    if (document_.pages.size() > 1) {
+        stats << (isRo ? L"Pag " : L"Page ")
+              << (document_.activePageIndex + 1) << L" / "
+              << document_.pages.size() << L"  \u2022  ";
+    }
     if (wordCount == 0) {
         stats << (isRo ? L"0 cuvinte" : L"0 words");
     } else {
@@ -2869,12 +2948,101 @@ void Direct2DTextRenderer::sync_platform_button_state() const {
     if (platformButton_ != nullptr) {
         const bool enabled = static_cast<bool>(onImportShareCodeRequested_) ||
                              static_cast<bool>(onShareProfileRequested_) ||
-                             static_cast<bool>(onOpenWebPlaygroundRequested_);
+                             static_cast<bool>(onOpenWebPlaygroundRequested_) ||
+                             static_cast<bool>(onOpenFileRequested_) ||
+                             static_cast<bool>(onPkceSignInRequested_);
         EnableWindow(platformButton_, enabled ? TRUE : FALSE);
     }
     if (layoutButton_ != nullptr) {
         EnableWindow(layoutButton_, TRUE);
     }
+}
+
+bool Direct2DTextRenderer::navigate_page(int delta) {
+    if (document_.pages.size() <= 1) {
+        return false;
+    }
+    const auto current = static_cast<std::ptrdiff_t>(document_.activePageIndex);
+    const auto next = current + delta;
+    if (next < 0 || static_cast<std::size_t>(next) >= document_.pages.size()) {
+        return false;
+    }
+    ReadingDocument updated = document_;
+    updated.activePageIndex = static_cast<std::size_t>(next);
+    const auto& page = updated.pages[updated.activePageIndex];
+    ReadingDocument rebuilt = build_reading_document_from_utf16(page.text);
+    updated.text = std::move(rebuilt.text);
+    updated.paragraphs = std::move(rebuilt.paragraphs);
+    updated.sentences = std::move(rebuilt.sentences);
+    updated.words = std::move(rebuilt.words);
+    updated.reconstructedWords = page.reconstructedWords;
+    statusOverrideLabel_.clear();
+    set_document(updated);
+    return true;
+}
+
+bool Direct2DTextRenderer::toggle_reconstructed_word_at_selection() {
+    if (!selectedWordIndex_.has_value() ||
+        *selectedWordIndex_ >= document_.words.size()) {
+        return false;
+    }
+    const TextRange sel = document_.words[*selectedWordIndex_].text;
+    for (std::size_t i = 0; i < document_.reconstructedWords.size(); ++i) {
+        const auto& span = document_.reconstructedWords[i];
+        if (span.correctionKind == WordCorrectionKind::None) continue;
+        const bool overlaps =
+            sel.start < span.text.start + span.text.length &&
+            span.text.start < sel.start + sel.length;
+        if (!overlaps) continue;
+        if (span.text.start > document_.text.size() ||
+            span.text.length > document_.text.size() - span.text.start) {
+            return false;
+        }
+
+        const bool nextShowLiteral = !span.showingLiteral;
+        const std::u16string& replacement =
+            nextShowLiteral ? span.literalText : span.reconstructedText;
+        if (replacement.empty()) {
+            return false;
+        }
+        const std::ptrdiff_t lenDiff =
+            static_cast<std::ptrdiff_t>(replacement.size()) -
+            static_cast<std::ptrdiff_t>(span.text.length);
+
+        std::u16string nextText = document_.text;
+        nextText.replace(span.text.start, span.text.length, replacement);
+
+        std::vector<ReconstructedWord> nextSpans = document_.reconstructedWords;
+        const TextOffset oldEnd = span.text.start + span.text.length;
+        nextSpans[i].showingLiteral = nextShowLiteral;
+        nextSpans[i].text.length = static_cast<TextOffset>(replacement.size());
+        for (std::size_t j = 0; j < nextSpans.size(); ++j) {
+            if (j == i) continue;
+            if (nextSpans[j].text.start >= oldEnd) {
+                nextSpans[j].text.start = static_cast<TextOffset>(
+                    static_cast<std::ptrdiff_t>(nextSpans[j].text.start) + lenDiff);
+            }
+        }
+
+        ReadingDocument updated = build_reading_document_from_utf16(nextText);
+        updated.reconstructedWords = std::move(nextSpans);
+        updated.pages = document_.pages;
+        updated.activePageIndex = document_.activePageIndex;
+        if (updated.activePageIndex < updated.pages.size()) {
+            updated.pages[updated.activePageIndex].text = updated.text;
+            updated.pages[updated.activePageIndex].reconstructedWords =
+                updated.reconstructedWords;
+        }
+
+        const std::wstring lit(span.literalText.begin(), span.literalText.end());
+        const std::wstring rec(span.reconstructedText.begin(), span.reconstructedText.end());
+        statusOverrideLabel_ = nextShowLiteral
+            ? (L"Showing literal handwriting: '" + lit + L"' (Enter to restore '" + rec + L"')")
+            : (L"Showing reconstructed word: '" + rec + L"' (literal: '" + lit + L"')");
+        set_document(updated);
+        return true;
+    }
+    return false;
 }
 
 void Direct2DTextRenderer::show_platform_menu() {
@@ -2889,7 +3057,58 @@ void Direct2DTextRenderer::show_platform_menu() {
     constexpr UINT kMenuImport = 1;
     constexpr UINT kMenuShare = 2;
     constexpr UINT kMenuOpenWeb = 3;
+    constexpr UINT kMenuOpenFile = 4;
+    constexpr UINT kMenuHandwritingSnip = 5;
+    constexpr UINT kMenuToggleAppend = 6;
+    constexpr UINT kMenuPrevPage = 7;
+    constexpr UINT kMenuNextPage = 8;
+    constexpr UINT kMenuPkceSignIn = 9;
+    constexpr UINT kMenuSyncNow = 10;
+    constexpr UINT kMenuSignOut = 11;
 
+    AppendMenuW(menu,
+                MF_STRING | (onOpenFileRequested_ ? MF_ENABLED : MF_GRAYED),
+                kMenuOpenFile, L"Open File (TXT/PDF/DOCX/Image)...\tCtrl+O");
+    AppendMenuW(menu,
+                MF_STRING | (onHandwritingSnipRequested_ ? MF_ENABLED : MF_GRAYED),
+                kMenuHandwritingSnip, L"Handwriting Snip (ML OCR)\tCtrl+Shift+H");
+    const bool appendOn = isAppendSnipEnabled_ && isAppendSnipEnabled_();
+    AppendMenuW(menu,
+                MF_STRING | (appendOn ? MF_CHECKED : 0) |
+                    (onToggleAppendSnipRequested_ ? MF_ENABLED : MF_GRAYED),
+                kMenuToggleAppend, L"Append Next Snip Mode\tCtrl+Shift+A");
+
+    if (document_.pages.size() > 1) {
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu,
+                    MF_STRING | (document_.activePageIndex > 0 ? MF_ENABLED : MF_GRAYED),
+                    kMenuPrevPage, L"Previous Page\tCtrl+PgUp");
+        AppendMenuW(menu,
+                    MF_STRING | (document_.activePageIndex + 1 < document_.pages.size()
+                                     ? MF_ENABLED
+                                     : MF_GRAYED),
+                    kMenuNextPage, L"Next Page\tCtrl+PgDn");
+    }
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const std::wstring acctLabel =
+        signedInAccountLabel_ ? signedInAccountLabel_() : std::wstring{};
+    if (acctLabel.empty()) {
+        AppendMenuW(menu,
+                    MF_STRING | (onPkceSignInRequested_ ? MF_ENABLED : MF_GRAYED),
+                    kMenuPkceSignIn, L"Sign In with Account (Loopback PKCE)...");
+    } else {
+        const std::wstring signedTitle = L"Account: " + acctLabel;
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, signedTitle.c_str());
+        AppendMenuW(menu,
+                    MF_STRING | (onSyncProfileNowRequested_ ? MF_ENABLED : MF_GRAYED),
+                    kMenuSyncNow, L"Sync Reading Profile Now (ETag)");
+        AppendMenuW(menu,
+                    MF_STRING | (onSignOutRequested_ ? MF_ENABLED : MF_GRAYED),
+                    kMenuSignOut, L"Sign Out");
+    }
+
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu,
                 MF_STRING |
                     (onImportShareCodeRequested_ ? MF_ENABLED : MF_GRAYED),
@@ -2912,7 +3131,23 @@ void Direct2DTextRenderer::show_platform_menu() {
         buttonRect.left, buttonRect.bottom + 2, 0, hwnd_, nullptr));
     DestroyMenu(menu);
 
-    if (chosen == kMenuImport && onImportShareCodeRequested_) {
+    if (chosen == kMenuOpenFile && onOpenFileRequested_) {
+        onOpenFileRequested_();
+    } else if (chosen == kMenuHandwritingSnip && onHandwritingSnipRequested_) {
+        onHandwritingSnipRequested_();
+    } else if (chosen == kMenuToggleAppend && onToggleAppendSnipRequested_) {
+        onToggleAppendSnipRequested_();
+    } else if (chosen == kMenuPrevPage) {
+        navigate_page(-1);
+    } else if (chosen == kMenuNextPage) {
+        navigate_page(1);
+    } else if (chosen == kMenuPkceSignIn && onPkceSignInRequested_) {
+        onPkceSignInRequested_();
+    } else if (chosen == kMenuSyncNow && onSyncProfileNowRequested_) {
+        onSyncProfileNowRequested_();
+    } else if (chosen == kMenuSignOut && onSignOutRequested_) {
+        onSignOutRequested_();
+    } else if (chosen == kMenuImport && onImportShareCodeRequested_) {
         onImportShareCodeRequested_();
     } else if (chosen == kMenuShare && onShareProfileRequested_) {
         onShareProfileRequested_();
@@ -3719,6 +3954,9 @@ void Direct2DTextRenderer::start_speech_request(
         request.selection = selection;
         request.voiceId = selected_speech_voice();
         request.rate = speechRate_;
+        if (onBeforeCloudSpeech_ && !onBeforeCloudSpeech_()) {
+            return;
+        }
         speechState_ = PlaybackState::Loading;
         playbackVoiceLabel_.clear();
         highlights_ = {};
@@ -3747,6 +3985,9 @@ void Direct2DTextRenderer::start_speech_request(
                         "Could not post a Windows speech event to the reader window\n");
                 }
             });
+        if (onCloudSpeechStarted_) {
+            onCloudSpeechStarted_(document_, request.voiceId);
+        }
     } catch (const ReaderError& error) {
         speechState_ = PlaybackState::Failed;
         highlights_ = {};
@@ -3819,6 +4060,9 @@ void Direct2DTextRenderer::speak_text_utf8(const std::string& utf8Text) {
         request.text = std::move(u16);
         request.voiceId = selected_speech_voice();
         request.rate = speechRate_;
+        if (onBeforeCloudSpeech_ && !onBeforeCloudSpeech_()) {
+            return;
+        }
         speechState_ = PlaybackState::Loading;
         playbackVoiceLabel_.clear();
         highlights_ = {};
@@ -4630,6 +4874,25 @@ void Direct2DTextRenderer::paint() {
                 D2D1::Point2F(text_column_metrics().first, kTextPaddingDip),
                 textLayout_.Get(), textBrush_.Get(),
                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            // Draw subtle underlines under ML-reconstructed handwriting tokens (#65)
+            if (!document_.reconstructedWords.empty() && rulerBrush_ != nullptr) {
+                rulerBrush_->SetColor(D2D1::ColorF(0x0E9F6E, 0.85F));
+                rulerBrush_->SetOpacity(0.85F);
+                for (const auto& span : document_.reconstructedWords) {
+                    if (span.correctionKind == WordCorrectionKind::None) {
+                        continue;
+                    }
+                    const auto rects = text_range_bounds(span.text);
+                    for (const auto& r : rects) {
+                        const float y = r.y + r.height - 1.5F;
+                        renderTarget_->DrawLine(
+                            D2D1::Point2F(r.x, y),
+                            D2D1::Point2F(r.x + r.width, y),
+                            rulerBrush_.Get(), 1.75F);
+                    }
+                }
+                rulerBrush_->SetOpacity(1.0F);
+            }
         }
         drawRulerOverlays(false);
         drawWordHighlights();

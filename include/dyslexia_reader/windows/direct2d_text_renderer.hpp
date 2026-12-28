@@ -127,6 +127,46 @@ public:
     void set_on_sidecar_bounds_changed(std::function<void(const RECT&)> cb) {
         onSidecarBoundsChanged_ = std::move(cb);
     }
+    void set_on_open_file_requested(std::function<void()> cb) {
+        onOpenFileRequested_ = std::move(cb);
+        sync_platform_button_state();
+    }
+    void set_on_file_dropped(std::function<void(const std::wstring&)> cb) {
+        onFileDropped_ = std::move(cb);
+    }
+    void set_on_handwriting_snip_requested(std::function<void()> cb) {
+        onHandwritingSnipRequested_ = std::move(cb);
+        sync_platform_button_state();
+    }
+    void set_on_toggle_append_snip_requested(std::function<void()> cb) {
+        onToggleAppendSnipRequested_ = std::move(cb);
+    }
+    void set_is_append_snip_enabled(std::function<bool()> cb) {
+        isAppendSnipEnabled_ = std::move(cb);
+    }
+    void set_on_pkce_sign_in_requested(std::function<void()> cb) {
+        onPkceSignInRequested_ = std::move(cb);
+        sync_platform_button_state();
+    }
+    void set_on_sync_profile_now_requested(std::function<void()> cb) {
+        onSyncProfileNowRequested_ = std::move(cb);
+    }
+    void set_on_sign_out_requested(std::function<void()> cb) {
+        onSignOutRequested_ = std::move(cb);
+    }
+    void set_signed_in_account_label(std::function<std::wstring()> cb) {
+        signedInAccountLabel_ = std::move(cb);
+    }
+    void set_on_before_cloud_speech(std::function<bool()> cb) {
+        onBeforeCloudSpeech_ = std::move(cb);
+    }
+    void set_on_cloud_speech_started(
+        std::function<void(const ReadingDocument&, const std::string&)> cb) {
+        onCloudSpeechStarted_ = std::move(cb);
+    }
+
+    bool navigate_page(int delta);
+    bool toggle_reconstructed_word_at_selection();
 
     void set_document(const ReadingDocument& document) override;
     [[nodiscard]] const ReadingProfile& profile() const noexcept {
@@ -378,6 +418,19 @@ private:
     std::function<void(bool)> onCompactToolbarChanged_;
     std::function<void(bool)> onVisibilityChanged_;
     std::function<void(const RECT&)> onSidecarBoundsChanged_;
+    std::function<void()> onOpenFileRequested_;
+    std::function<void(const std::wstring&)> onFileDropped_;
+    std::function<void()> onHandwritingSnipRequested_;
+    std::function<void()> onToggleAppendSnipRequested_;
+    std::function<bool()> isAppendSnipEnabled_;
+    std::function<void()> onPkceSignInRequested_;
+    std::function<void()> onSyncProfileNowRequested_;
+    std::function<void()> onSignOutRequested_;
+    std::function<std::wstring()> signedInAccountLabel_;
+    std::function<bool()> onBeforeCloudSpeech_;
+    std::function<void(const ReadingDocument&, const std::string&)>
+        onCloudSpeechStarted_;
+    std::wstring statusOverrideLabel_;
 
     std::pair<float, float> text_column_metrics() const;
     float content_height_dip() const;

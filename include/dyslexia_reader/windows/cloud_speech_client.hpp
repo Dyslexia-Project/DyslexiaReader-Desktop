@@ -26,6 +26,10 @@ public:
 
     static std::string build_synthesize_request_json(
         const CloudSpeechRequest& request, std::string_view language = {});
+    static std::string compute_idempotency_key(
+        const CloudSpeechRequest& request);
+    static bool response_recommends_local_tts_fallback(
+        unsigned long httpStatus, std::string_view responseBody);
     static CloudSpeechResult parse_synthesize_response_json(
         const std::string& json, std::size_t inputLength,
         TextOffset baseOffset = 0);

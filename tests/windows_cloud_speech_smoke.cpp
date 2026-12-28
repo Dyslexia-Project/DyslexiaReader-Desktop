@@ -244,6 +244,27 @@ int run_contract_and_cache_tests() {
         CHECK(binFiles == 1);
     }
 
+    // 6. Deterministic Idempotency-Key & HTTP 402/429/503 LOCAL_TTS fallback detection (#65).
+    {
+        CloudSpeechRequest req;
+        req.text = u"Deterministic idempotency test.";
+        req.voiceId = "en-US-Neural2-F";
+        req.rate = 1.0F;
+        const std::string key1 = WindowsCloudSpeechClient::compute_idempotency_key(req);
+        const std::string key2 = WindowsCloudSpeechClient::compute_idempotency_key(req);
+        CHECK(!key1.empty() && key1 == key2);
+
+        req.idempotencyKey = "custom-retry-key-42";
+        CHECK(WindowsCloudSpeechClient::compute_idempotency_key(req) == "custom-retry-key-42");
+
+        CHECK(WindowsCloudSpeechClient::response_recommends_local_tts_fallback(402, "{}"));
+        CHECK(WindowsCloudSpeechClient::response_recommends_local_tts_fallback(429, "{}"));
+        CHECK(WindowsCloudSpeechClient::response_recommends_local_tts_fallback(
+            400, R"({"error":"QUOTA_EXCEEDED","fallbackRecommendation":"LOCAL_TTS"})"));
+        CHECK(!WindowsCloudSpeechClient::response_recommends_local_tts_fallback(
+            400, R"({"error":"INVALID_REQUEST","fallbackRecommendation":"CHECK_PARAMETERS"})"));
+    }
+
     return 0;
 }
 

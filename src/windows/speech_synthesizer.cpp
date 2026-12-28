@@ -734,19 +734,39 @@ private:
 
             MediaPlaybackList playlist;
             std::vector<std::string> voiceLabels;
+            std::size_t currentPos = start;
             for (const auto& span : spans) {
                 for (auto pos = span.start; pos < span.end;) {
                     if (!is_current(generation)) {
                         return;
                     }
+                    currentPos = pos;
                     const auto next = cloud_clip_end(request.text, pos, span.end);
                     const auto text = request.text.substr(pos, next - pos);
                     if (text.find_first_not_of(u" \t\r\n") == std::u16string::npos) {
                         pos = next;
                         continue;
                     }
-                    auto result = cloudClient_->synthesize({text, std::nullopt,
-                        span.romanian ? kRomanianCloudVoice : kEnglishCloudVoice, 1.0F});
+                    CloudSpeechResult result;
+                    try {
+                        result = cloudClient_->synthesize({text, std::nullopt,
+                            span.romanian ? kRomanianCloudVoice : kEnglishCloudVoice, 1.0F});
+                    } catch (const ReaderError& err) {
+                        if (err.code() == ReaderErrorCode::QuotaExceededFallback ||
+                            err.code() == ReaderErrorCode::NetworkFailed) {
+                            if (!is_current(generation)) {
+                                return;
+                            }
+                            emit(generation, {SpeechEventKind::VoiceChanged, std::nullopt,
+                                              "Local (Offline Fallback)"});
+                            const std::u16string remaining =
+                                request.text.substr(currentPos, end - currentPos);
+                            synthesize(remaining, static_cast<TextOffset>(currentPos),
+                                       "auto:en+ro", generation);
+                            return;
+                        }
+                        throw;
+                    }
                     if (!is_current(generation)) {
                         return;
                     }

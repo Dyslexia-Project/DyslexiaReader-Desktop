@@ -105,6 +105,7 @@ enum class ReaderErrorCode {
     FontUnavailable,
     SpeechUnavailable,
     NetworkFailed,
+    QuotaExceededFallback,
     CacheFailed,
     InvalidProfile,
     WindowCreationFailed,
@@ -197,6 +198,14 @@ struct ReconstructedWord {
     std::u16string reconstructedText;
     float confidence = 1.0F;
     WordCorrectionKind correctionKind = WordCorrectionKind::None;
+    bool showingLiteral = false;
+};
+
+struct DocumentPage {
+    std::uint32_t pageNumber = 1;
+    std::u16string text;
+    float confidence = 1.0F;
+    std::vector<ReconstructedWord> reconstructedWords;
 };
 
 struct ReadingDocument {
@@ -205,6 +214,8 @@ struct ReadingDocument {
     std::vector<TextRange> sentences;
     std::vector<WordSpan> words;
     std::vector<ReconstructedWord> reconstructedWords;
+    std::vector<DocumentPage> pages;
+    std::size_t activePageIndex = 0;
 };
 
 struct ScreenRect {
@@ -327,6 +338,7 @@ struct CloudSpeechRequest {
     std::optional<TextRange> selection;
     std::string voiceId;
     float rate = 1;
+    std::string idempotencyKey;
 };
 
 struct CloudSpeechResult {

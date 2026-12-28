@@ -442,11 +442,56 @@ std::string WindowsPlatformProfileClient::share_profile(
     return parse_share_response_code(body);
 }
 
-std::string WindowsPlatformProfileClient::send_json_request(
+AuthenticatedProfileResult
+WindowsPlatformProfileClient::fetch_authenticated_profile(
+    const std::string& bearerToken) const {
+    const auto resp = send_json_request_ex(
+        L"GET", L"/api/v1/profiles/me", nullptr, &bearerToken, nullptr);
+    if (resp.statusCode != 200) {
+        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                          "GET /api/v1/profiles/me failed with HTTP " +
+                              std::to_string(resp.statusCode));
+    }
+    AuthenticatedProfileResult result;
+    result.profile = parse_profile_json(resp.body);
+    result.etag = resp.etag;
+    return result;
+}
+
+AuthenticatedProfileResult
+WindowsPlatformProfileClient::put_authenticated_profile(
+    const std::string& bearerToken,
+    const ReadingProfile& profile,
+    const std::string& ifMatchEtag) const {
+    const std::string requestJson = serialize_profile_json(profile);
+    const auto resp = send_json_request_ex(
+        L"PUT", L"/api/v1/profiles/me", &requestJson, &bearerToken,
+        ifMatchEtag.empty() ? nullptr : &ifMatchEtag);
+    if (resp.statusCode == 412) {
+        AuthenticatedProfileResult conflict;
+        conflict.profile = profile;
+        conflict.etag = resp.etag;
+        conflict.conflict412 = true;
+        return conflict;
+    }
+    if (resp.statusCode != 200) {
+        throw ReaderError(ReaderErrorCode::NetworkFailed,
+                          "PUT /api/v1/profiles/me failed with HTTP " +
+                              std::to_string(resp.statusCode));
+    }
+    AuthenticatedProfileResult result;
+    result.profile = parse_profile_json(resp.body);
+    result.etag = resp.etag;
+    return result;
+}
+
+WindowsPlatformProfileClient::HttpJsonResponse
+WindowsPlatformProfileClient::send_json_request_ex(
     const wchar_t* method,
     const std::wstring& pathSuffix,
     const std::string* requestBody,
-    bool acceptCreatedStatus) const {
+    const std::string* bearerToken,
+    const std::string* ifMatchEtag) const {
     WinHttpHandle session(WinHttpOpen(kUserAgent,
                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME,
@@ -473,9 +518,15 @@ std::string WindowsPlatformProfileClient::send_json_request(
         throw_winhttp_error("WinHttpOpenRequest");
     }
 
-    const std::wstring headers = requestBody != nullptr
+    std::wstring headers = requestBody != nullptr
         ? L"Accept: application/json\r\nContent-Type: application/json\r\n"
         : L"Accept: application/json\r\n";
+    if (bearerToken != nullptr && !bearerToken->empty()) {
+        headers += L"Authorization: Bearer " + widen_ascii(*bearerToken) + L"\r\n";
+    }
+    if (ifMatchEtag != nullptr && !ifMatchEtag->empty()) {
+        headers += L"If-Match: " + widen_ascii(*ifMatchEtag) + L"\r\n";
+    }
 
     LPVOID payloadPtr = WINHTTP_NO_REQUEST_DATA;
     DWORD payloadSize = 0;
@@ -509,6 +560,23 @@ std::string WindowsPlatformProfileClient::send_json_request(
         throw_winhttp_error("WinHttpQueryHeaders");
     }
 
+    std::string etag;
+    DWORD etagBytes = 0;
+    WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_ETAG,
+                        WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &etagBytes,
+                        WINHTTP_NO_HEADER_INDEX);
+    if (etagBytes > sizeof(wchar_t)) {
+        std::wstring etagWide(etagBytes / sizeof(wchar_t), L'\0');
+        if (WinHttpQueryHeaders(request.handle, WINHTTP_QUERY_ETAG,
+                                WINHTTP_HEADER_NAME_BY_INDEX, etagWide.data(),
+                                &etagBytes, WINHTTP_NO_HEADER_INDEX)) {
+            while (!etagWide.empty() && etagWide.back() == L'\0') {
+                etagWide.pop_back();
+            }
+            etag = narrow_ascii_or_utf8(etagWide);
+        }
+    }
+
     std::string responseBody;
     for (;;) {
         DWORD available = 0;
@@ -533,20 +601,29 @@ std::string WindowsPlatformProfileClient::send_json_request(
         responseBody.resize(offset + static_cast<std::size_t>(readBytes));
     }
 
+    return {statusCode, std::move(responseBody), std::move(etag)};
+}
+
+std::string WindowsPlatformProfileClient::send_json_request(
+    const wchar_t* method,
+    const std::wstring& pathSuffix,
+    const std::string* requestBody,
+    bool acceptCreatedStatus) const {
+    const auto resp = send_json_request_ex(method, pathSuffix, requestBody,
+                                           nullptr, nullptr);
     const bool okStatus =
-        statusCode == 200 || (acceptCreatedStatus && statusCode == 201);
+        resp.statusCode == 200 || (acceptCreatedStatus && resp.statusCode == 201);
     if (!okStatus) {
         std::string message =
-            "Platform HTTP " + std::to_string(statusCode);
-        if (statusCode == 404) {
+            "Platform HTTP " + std::to_string(resp.statusCode);
+        if (resp.statusCode == 404) {
             message += " (share code not found)";
-        } else if (!responseBody.empty()) {
-            message += ": " + responseBody.substr(0, 200);
+        } else if (!resp.body.empty()) {
+            message += ": " + resp.body.substr(0, 200);
         }
         throw ReaderError(ReaderErrorCode::NetworkFailed, message);
     }
-
-    return responseBody;
+    return resp.body;
 }
 
 }  // namespace dyslexia_reader::windows

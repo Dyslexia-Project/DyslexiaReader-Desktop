@@ -16,6 +16,7 @@ constexpr UINT kTrayCallbackMsg = WM_APP + 0x41;
 constexpr int kHotkeyCaptureId = 1;
 constexpr int kHotkeyToggleVisibilityId = 2;
 constexpr int kHotkeyReadClipboardId = 3;
+constexpr int kHotkeyHandwritingSnipId = 4;
 
 constexpr UINT kCmdCapture = 4001;
 constexpr UINT kCmdReadClipboard = 4002;
@@ -25,6 +26,9 @@ constexpr UINT kCmdExit = 4005;
 constexpr UINT kCmdImportShareCode = 4006;
 constexpr UINT kCmdShareProfile = 4007;
 constexpr UINT kCmdOpenWebPlayground = 4008;
+constexpr UINT kCmdOpenFile = 4009;
+constexpr UINT kCmdHandwritingSnip = 4010;
+constexpr UINT kCmdToggleAppendSnip = 4014;
 constexpr UINT kCmdLayoutVariant1 = 4011;
 constexpr UINT kCmdLayoutVariant2 = 4012;
 constexpr UINT kCmdLayoutVariant3 = 4013;
@@ -119,13 +123,15 @@ void WindowsTrayShell::register_hotkeys() {
     hotkeyWarnings_.clear();
     registeredHotkeyIds_.clear();
 
-    const std::array<HotkeySpec, 3> specs = {{
+    const std::array<HotkeySpec, 4> specs = {{
         {kHotkeyCaptureId, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'R',
          "Ctrl+Shift+R (Capture Screen)"},
         {kHotkeyToggleVisibilityId, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'D',
          "Ctrl+Shift+D (Show/Hide Reader)"},
         {kHotkeyReadClipboardId, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'V',
          "Ctrl+Shift+V (Read Clipboard)"},
+        {kHotkeyHandwritingSnipId, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'H',
+         "Ctrl+Shift+H (Handwriting Snip)"},
     }};
 
     for (const auto& spec : specs) {
@@ -265,6 +271,16 @@ void WindowsTrayShell::show_context_menu() const {
     AppendMenuW(menu, MF_STRING, kCmdShowShortcuts,
                 L"Keyboard & Mouse Shortcuts\tF1");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdOpenFile,
+                L"Open File (TXT/PDF/DOCX/Image)...\tCtrl+O");
+    AppendMenuW(menu, MF_STRING, kCmdHandwritingSnip,
+                L"Handwriting Snip (ML OCR)\tCtrl+Shift+H");
+    const bool appendEnabled =
+        callbacks_.isAppendSnipEnabled ? callbacks_.isAppendSnipEnabled() : false;
+    AppendMenuW(menu, MF_STRING | (appendEnabled ? MF_CHECKED : 0),
+                kCmdToggleAppendSnip,
+                L"Append Next Snip Mode\tCtrl+Shift+A");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdImportShareCode,
                 L"Import Profile by Share Code...");
     AppendMenuW(menu, MF_STRING, kCmdShareProfile,
@@ -349,6 +365,21 @@ void WindowsTrayShell::show_context_menu() const {
             callbacks_.onShowShortcutsRequested();
         }
         break;
+    case kCmdOpenFile:
+        if (callbacks_.onOpenFileRequested) {
+            callbacks_.onOpenFileRequested();
+        }
+        break;
+    case kCmdHandwritingSnip:
+        if (callbacks_.onHandwritingSnipRequested) {
+            callbacks_.onHandwritingSnipRequested();
+        }
+        break;
+    case kCmdToggleAppendSnip:
+        if (callbacks_.onToggleAppendSnipRequested) {
+            callbacks_.onToggleAppendSnipRequested();
+        }
+        break;
     case kCmdImportShareCode:
         if (callbacks_.onImportShareCodeRequested) {
             callbacks_.onImportShareCodeRequested();
@@ -421,6 +452,11 @@ LRESULT WindowsTrayShell::handle_message(UINT msg, WPARAM wParam,
         case kHotkeyReadClipboardId:
             if (callbacks_.onClipboardRequested) {
                 callbacks_.onClipboardRequested();
+            }
+            return 0;
+        case kHotkeyHandwritingSnipId:
+            if (callbacks_.onHandwritingSnipRequested) {
+                callbacks_.onHandwritingSnipRequested();
             }
             return 0;
         default:

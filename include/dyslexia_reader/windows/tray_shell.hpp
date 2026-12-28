@@ -37,6 +37,10 @@ struct TrayCallbacks {
     std::function<void()> onToggleAutoTileRequested;
     std::function<bool()> isAutoTileEnabled;
     std::function<void()> onShowShortcutsRequested;
+    std::function<void()> onOpenFileRequested;
+    std::function<void()> onHandwritingSnipRequested;
+    std::function<void()> onToggleAppendSnipRequested;
+    std::function<bool()> isAppendSnipEnabled;
 };
 
 class WindowsTrayShell final {
