@@ -35,7 +35,7 @@ jobs:
             -d docs/contracts/reading-profile.example.json
 
   windows-build:
-    name: Build Win32 .exe, Test & Package (windows-latest)
+    name: Build Win32 .exe, Installer & Portable Zip (windows-latest)
     runs-on: windows-latest
 
     steps:
@@ -87,16 +87,44 @@ jobs:
             -RefName "${{ github.ref_name }}" `
             -VerifyOcr
 
-      - name: Upload portable release artifact
+      - name: Compile Inno Setup installer (DyslexiaReader-Setup.exe)
+        shell: pwsh
+        run: |
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $isccPath = if ($isccCmd) { $isccCmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $isccPath)) {
+            throw "Inno Setup compiler (ISCC.exe) not found at '$isccPath'."
+          }
+          & $isccPath "installer\DyslexiaReader.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC exited with code $LASTEXITCODE"
+          }
+          foreach ($artifactFile in @(
+            "artifact\DyslexiaReader-Setup.exe",
+            "artifact\DyslexiaReader-Desktop-Portable-win-x64.zip"
+          )) {
+            if (-not (Test-Path $artifactFile)) {
+              throw "Expected Windows artifact missing: $artifactFile"
+            }
+            $size = (Get-Item $artifactFile).Length
+            if ($size -le 0) {
+              throw "Expected Windows artifact is empty: $artifactFile"
+            }
+            Write-Host "Verified $artifactFile ($size bytes)"
+          }
+
+      - name: Upload Windows installer and portable archive
         uses: actions/upload-artifact@v4
         with:
-          name: DyslexiaReader-Desktop-${{ github.sha }}
-          path: artifact\
+          name: DyslexiaReader-Windows-x64-${{ github.sha }}
+          path: |
+            artifact\DyslexiaReader-Setup.exe
+            artifact\DyslexiaReader-Desktop-Portable-win-x64.zip
           retention-days: 30
           if-no-files-found: error
 
   macos-build:
-    name: Build macOS OCR & Run Portable Tests (macos-latest)
+    name: Build macOS App Bundle, Test & Package (macos-latest)
     runs-on: macos-latest
 
     steps:
@@ -127,3 +155,84 @@ jobs:
 
       - name: Smoke test macOS CLI binary
         run: ./build/dyslexia_reader_demo test.png
+
+      - name: Package macOS app bundle archive
+        run: |
+          mkdir -p artifact
+          ditto -c -k --sequesterRsrc --keepParent build/DyslexiaReader.app artifact/DyslexiaReader-macOS.app.zip
+          test -s artifact/DyslexiaReader-macOS.app.zip
+
+      - name: Upload macOS app bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DyslexiaReader-macOS-${{ github.sha }}
+          path: artifact/DyslexiaReader-macOS.app.zip
+          retention-days: 30
+          if-no-files-found: error
+
+  linux-build:
+    name: Build Linux WebKitGTK App, Test & Package (ubuntu-latest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build, WebKitGTK, speech & OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libespeak-ng-dev \
+            libspeechd-dev \
+            libtesseract-dev \
+            libleptonica-dev \
+            tesseract-ocr-eng \
+            tesseract-ocr-ron \
+            libcurl4-openssl-dev \
+            nlohmann-json3-dev \
+            nodejs
+
+      - name: Configure CMake with Linux WebKitGTK app
+        run: >-
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DDYSLEXIA_BUILD_COMMON=ON
+          -DDYSLEXIA_BUILD_LINUX_APP=ON
+          -DDYSLEXIA_ENABLE_TESSERACT=ON
+
+      - name: Build Linux targets
+        run: |
+          cmake --build build --parallel
+          test -x build/dyslexia_reader_app
+          test -x build/dyslexia_reader_demo
+
+      - name: Run CTest Linux & Portable Suite
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke test Linux CLI OCR binary
+        run: ./build/dyslexia_reader_demo test.png
+
+      - name: Package Linux x64 archive
+        run: |
+          mkdir -p artifact/DyslexiaReader-Linux-x64/contracts
+          cp build/dyslexia_reader_app artifact/DyslexiaReader-Linux-x64/
+          cp build/dyslexia_reader_demo artifact/DyslexiaReader-Linux-x64/
+          cp -r build/ui artifact/DyslexiaReader-Linux-x64/ui
+          cp -r build/fonts artifact/DyslexiaReader-Linux-x64/fonts
+          cp -r build/tessdata artifact/DyslexiaReader-Linux-x64/tessdata
+          cp -r docs/contracts/* artifact/DyslexiaReader-Linux-x64/contracts/
+          tar -czf artifact/DyslexiaReader-Linux-x64.tar.gz -C artifact DyslexiaReader-Linux-x64
+          test -s artifact/DyslexiaReader-Linux-x64.tar.gz
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DyslexiaReader-Linux-x64-${{ github.sha }}
+          path: artifact/DyslexiaReader-Linux-x64.tar.gz
+          retention-days: 30
+          if-no-files-found: error
