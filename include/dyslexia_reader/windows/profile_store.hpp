@@ -14,6 +14,10 @@ struct DesktopUiState {
     bool compactToolbar = true;
     bool quickAccessPill = true;
     bool autoTileSidecar = true;
+    bool cloudConsentAccepted = false;
+    bool appendNextSnip = false;
+    std::string profileEtag;
+    bool profileSyncDirty = false;
 };
 
 class JsonReadingProfileStore final : public IReadingProfileStore {

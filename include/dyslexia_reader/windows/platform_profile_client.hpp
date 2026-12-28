@@ -6,6 +6,12 @@
 
 namespace dyslexia_reader::windows {
 
+struct AuthenticatedProfileResult {
+    ReadingProfile profile;
+    std::string etag;
+    bool conflict412 = false;
+};
+
 class WindowsPlatformProfileClient {
 public:
     explicit WindowsPlatformProfileClient(
@@ -16,6 +22,14 @@ public:
 
     [[nodiscard]] std::string share_profile(
         const ReadingProfile& profile) const;
+
+    [[nodiscard]] AuthenticatedProfileResult fetch_authenticated_profile(
+        const std::string& bearerToken) const;
+
+    [[nodiscard]] AuthenticatedProfileResult put_authenticated_profile(
+        const std::string& bearerToken,
+        const ReadingProfile& profile,
+        const std::string& ifMatchEtag) const;
 
     [[nodiscard]] static std::wstring default_platform_base_url();
     [[nodiscard]] static std::wstring default_web_playground_url();
@@ -35,6 +49,19 @@ private:
         unsigned short port = 0;
         std::wstring basePath;
     };
+
+    struct HttpJsonResponse {
+        unsigned long statusCode = 0;
+        std::string body;
+        std::string etag;
+    };
+
+    [[nodiscard]] HttpJsonResponse send_json_request_ex(
+        const wchar_t* method,
+        const std::wstring& pathSuffix,
+        const std::string* requestBody,
+        const std::string* bearerToken,
+        const std::string* ifMatchEtag) const;
 
     [[nodiscard]] std::string send_json_request(
         const wchar_t* method,

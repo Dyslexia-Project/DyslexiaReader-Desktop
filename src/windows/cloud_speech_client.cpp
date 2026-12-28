@@ -1,6 +1,7 @@
 #include "dyslexia_reader/windows/cloud_speech_client.hpp"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <objbase.h>
 #include <wincrypt.h>
 #include <winhttp.h>
@@ -468,21 +469,72 @@ std::string read_response(HINTERNET request) {
     return response;
 }
 
-std::string extract_error_detail(HINTERNET request) {
+struct ParsedErrorInfo {
+    std::string detail;
+    bool recommendsLocalTts = false;
+};
+
+ParsedErrorInfo parse_error_body(DWORD status, std::string_view body) {
+    ParsedErrorInfo info;
+    info.recommendsLocalTts = (status == 402 || status == 429 || status == 503);
+    if (body.empty()) {
+        return info;
+    }
     try {
-        const std::string body = read_response(request);
-        if (body.empty()) {
-            return {};
-        }
         using namespace winrt::Windows::Data::Json;
         const auto wide = utf8_to_wide(body);
         const auto obj = JsonObject::Parse(winrt::hstring(wide));
         if (obj.HasKey(L"message")) {
-            return winrt::to_string(obj.GetNamedString(L"message"));
+            info.detail = winrt::to_string(obj.GetNamedString(L"message"));
+        }
+        if (obj.HasKey(L"fallbackRecommendation")) {
+            const auto rec = winrt::to_string(obj.GetNamedString(L"fallbackRecommendation"));
+            if (rec == "LOCAL_TTS") {
+                info.recommendsLocalTts = true;
+            }
         }
     } catch (...) {
     }
-    return {};
+    return info;
+}
+
+std::string sha256_hex_bytes(const void* data, std::size_t length) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
+        return {};
+    }
+    unsigned char hash[32]{};
+    const NTSTATUS status = BCryptHash(
+        alg, nullptr, 0,
+        static_cast<PUCHAR>(const_cast<void*>(data)),
+        static_cast<ULONG>(length),
+        hash, sizeof(hash));
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (status < 0) {
+        return {};
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for (unsigned char b : hash) {
+        out.push_back(kHex[(b >> 4) & 0x0F]);
+        out.push_back(kHex[b & 0x0F]);
+    }
+    return out;
+}
+
+std::string sanitize_idempotency_key(std::string_view key) {
+    std::string clean;
+    clean.reserve(std::min<std::size_t>(key.size(), 128));
+    for (unsigned char ch : key) {
+        if (ch >= 0x21 && ch <= 0x7E) {
+            clean.push_back(static_cast<char>(ch));
+            if (clean.size() >= 128) {
+                break;
+            }
+        }
+    }
+    return clean;
 }
 
 void validate_request(const CloudSpeechRequest& request) {
@@ -582,6 +634,12 @@ public:
         std::wstring headers =
             L"Content-Type: application/json; charset=utf-8\r\n"
             L"Accept: application/json\r\n";
+        const std::string idemKey = WindowsCloudSpeechClient::compute_idempotency_key(request);
+        if (!idemKey.empty()) {
+            headers += L"Idempotency-Key: ";
+            headers += utf8_to_wide(idemKey);
+            headers += L"\r\n";
+        }
         if (!accessToken.empty()) {
             for (const unsigned char character : accessToken) {
                 if (character < 0x21 || character > 0x7E) {
@@ -625,12 +683,20 @@ public:
             throw_network_error("WinHttpQueryHeaders");
         }
         if (status < 200 || status >= 300) {
-            const std::string detail = extract_error_detail(httpRequest.get());
+            std::string errorBody;
+            try {
+                errorBody = read_response(httpRequest.get());
+            } catch (...) {
+            }
+            const ParsedErrorInfo errInfo = parse_error_body(status, errorBody);
             std::string message =
                 "Cloud speech service returned HTTP status " +
                 std::to_string(status);
-            if (!detail.empty()) {
-                message += ": " + detail;
+            if (!errInfo.detail.empty()) {
+                message += ": " + errInfo.detail;
+            }
+            if (errInfo.recommendsLocalTts) {
+                throw ReaderError(ReaderErrorCode::QuotaExceededFallback, message);
             }
             throw ReaderError(ReaderErrorCode::NetworkFailed, message);
         }
@@ -670,6 +736,29 @@ std::string WindowsCloudSpeechClient::build_synthesize_request_json(
         throw ReaderError(ReaderErrorCode::SpeechUnavailable,
                           "Could not serialize the cloud speech request");
     }
+}
+
+std::string WindowsCloudSpeechClient::compute_idempotency_key(
+    const CloudSpeechRequest& request) {
+    if (!request.idempotencyKey.empty()) {
+        return sanitize_idempotency_key(request.idempotencyKey);
+    }
+    std::u16string slice = request.text;
+    if (request.selection &&
+        request.selection->start < request.text.size() &&
+        request.selection->length <= request.text.size() - request.selection->start) {
+        slice = request.text.substr(request.selection->start, request.selection->length);
+    }
+    const int ratePct = static_cast<int>(std::llround(static_cast<double>(request.rate) * 100.0));
+    std::string raw = "tts|" + request.voiceId + "|" + std::to_string(ratePct) + "|";
+    raw.append(reinterpret_cast<const char*>(slice.data()), slice.size() * sizeof(char16_t));
+    const std::string hex = sha256_hex_bytes(raw.data(), raw.size());
+    return hex.empty() ? std::string{} : ("tts-" + hex.substr(0, 32));
+}
+
+bool WindowsCloudSpeechClient::response_recommends_local_tts_fallback(
+    unsigned long httpStatus, std::string_view responseBody) {
+    return parse_error_body(static_cast<DWORD>(httpStatus), responseBody).recommendsLocalTts;
 }
 
 CloudSpeechResult WindowsCloudSpeechClient::parse_synthesize_response_json(

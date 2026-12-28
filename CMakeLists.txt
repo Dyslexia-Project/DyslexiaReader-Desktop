@@ -515,6 +515,8 @@ if(WIN32)
         src/windows/reading_aids.cpp
         src/windows/speech_synthesizer.cpp
         src/windows/cloud_speech_client.cpp
+        src/windows/document_import_client.cpp
+        src/windows/pkce_auth_client.cpp
         src/windows/platform_profile_client.cpp
         src/windows/word_insights.cpp
         src/windows/audio_cache.cpp
@@ -528,7 +530,7 @@ if(WIN32)
         src/windows/tray_shell.cpp
     )
     target_link_libraries(dyslexia_reader_windows
-        PUBLIC dyslexia_reader_core bcrypt comctl32 crypt32 d2d1 dwrite gdi32 ole32 shell32 user32 windowsapp winhttp
+        PUBLIC dyslexia_reader_core advapi32 bcrypt comctl32 crypt32 d2d1 dwrite gdi32 ole32 shell32 user32 windowscodecs windowsapp winhttp ws2_32
         PRIVATE nlohmann_json::nlohmann_json
     )
     target_compile_options(dyslexia_reader_windows PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4> $<$<CXX_COMPILER_ID:MSVC>:/permissive-> $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

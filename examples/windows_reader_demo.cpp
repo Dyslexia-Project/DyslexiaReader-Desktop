@@ -1,7 +1,10 @@
+#include "dyslexia_reader/caching_cloud_speech_client.hpp"
 #include "dyslexia_reader/paragraph_rebuilder.hpp"
 #include "dyslexia_reader/tesseract_ocr_engine.hpp"
 #include "dyslexia_reader/windows/direct2d_text_renderer.hpp"
+#include "dyslexia_reader/windows/document_import_client.hpp"
 #include "dyslexia_reader/windows/font_resource_loader.hpp"
+#include "dyslexia_reader/windows/pkce_auth_client.hpp"
 #include "dyslexia_reader/windows/platform_profile_client.hpp"
 #include "dyslexia_reader/windows/profile_store.hpp"
 #include "dyslexia_reader/windows/screen_capturer.hpp"
@@ -30,6 +33,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -47,6 +51,7 @@ constexpr wchar_t kCoordinatorClassName[] = L"DyslexiaReader.CoordinatorWindow";
 constexpr UINT kMsgStartCapture = WM_APP + 0x51;
 constexpr UINT kMsgOcrCompleted = WM_APP + 0x52;
 constexpr UINT kMsgPlatformCompleted = WM_APP + 0x53;
+constexpr UINT kMsgStartHandwritingSnip = WM_APP + 0x54;
 
 std::wstring wide_from_utf8_lossy(const std::string& utf8) {
     if (utf8.empty()) {
@@ -1101,6 +1106,322 @@ public:
         }
     }
 
+    void set_cloud_speech_client(std::shared_ptr<ICloudSpeechClient> client) {
+        cloudSpeechClient_ = std::move(client);
+    }
+
+    void load_saved_auth_session() {
+        authSession_ = WindowsPkceAuthClient::load_session_dpapi();
+    }
+
+    std::wstring signed_in_label() const {
+        if (!authSession_.has_value()) {
+            return {};
+        }
+        const std::string& label =
+            !authSession_->email.empty() ? authSession_->email
+                                         : authSession_->displayName;
+        return wide_from_utf8_lossy(label.empty() ? "Signed In" : label);
+    }
+
+    bool is_append_snip_enabled() const noexcept {
+        return uiState_.appendNextSnip;
+    }
+
+    void toggle_append_snip() {
+        uiState_.appendNextSnip = !uiState_.appendNextSnip;
+        persist_ui_state();
+        tray_.show_notification(
+            L"Append Next Snip",
+            uiState_.appendNextSnip
+                ? L"Append mode ON: new snips/files add pages to your study session."
+                : L"Append mode OFF: new snips replace the current document.",
+            false);
+    }
+
+    bool ensure_cloud_consent(const wchar_t* featureName) {
+        if (uiState_.cloudConsentAccepted) {
+            return true;
+        }
+        const std::wstring msg =
+            std::wstring(featureName) +
+            L" sends the selected text or document transiently to the Dyslexia Reader "
+            L"Platform service for cloud neural processing (never stored on disk). "
+            L"Offline Tesseract OCR and local Windows TTS remain available anytime.\n\n"
+            L"Allow cloud processing for this and future requests?";
+        const int choice = MessageBoxW(
+            renderer_.hwnd(), msg.c_str(),
+            L"Cloud Processing Confirmation",
+            MB_YESNO | MB_ICONINFORMATION);
+        if (choice == IDYES) {
+            uiState_.cloudConsentAccepted = true;
+            persist_ui_state();
+            return true;
+        }
+        return false;
+    }
+
+    void request_handwriting_snip() {
+        if (hwnd_ != nullptr && !shuttingDown_.load()) {
+            PostMessageW(hwnd_, kMsgStartHandwritingSnip, 0, 0);
+        }
+    }
+
+    void open_file_dialog_and_import() {
+        const auto picked =
+            WindowsDocumentImportClient::open_file_dialog(renderer_.hwnd());
+        if (picked.has_value()) {
+            import_file_path(*picked);
+        }
+    }
+
+    void import_file_path(const std::filesystem::path& path) {
+        if (!WindowsDocumentImportClient::is_supported_extension(path)) {
+            MessageBoxW(
+                renderer_.hwnd(),
+                L"Supported file types: .txt, .pdf, .docx, .png, .jpg, .jpeg, .webp",
+                L"Unsupported File Type", MB_OK | MB_ICONWARNING);
+            return;
+        }
+
+        const std::wstring ext = path.extension().wstring();
+        if (_wcsicmp(ext.c_str(), L".txt") == 0) {
+            try {
+                ReadingDocument doc =
+                    WindowsDocumentImportClient::load_text_file_offline(path);
+                apply_imported_document(std::move(doc));
+                tray_.show_notification(
+                    L"File Opened Offline",
+                    L"Loaded " + path.filename().wstring() + L" completely offline.",
+                    false);
+            } catch (const std::exception& error) {
+                MessageBoxW(renderer_.hwnd(),
+                            wide_from_utf8_lossy(error.what()).c_str(),
+                            L"Open File Error", MB_OK | MB_ICONWARNING);
+            }
+            return;
+        }
+
+        if (!ensure_cloud_consent(L"Cloud Document & Handwriting Extraction")) {
+            return;
+        }
+        if (ocrBusy_.exchange(true)) {
+            tray_.show_notification(
+                L"Dyslexia Reader",
+                L"An extraction or OCR job is already running.", false);
+            return;
+        }
+        if (ocrThread_.joinable()) {
+            ocrThread_.join();
+        }
+
+        showingWelcomeDoc_ = false;
+        renderer_.set_document(build_reading_document_from_utf16(
+            u"Extracting text from file via Platform...\n\n"
+            u"Offline features remain available if the cloud service is unreachable."));
+        show_and_focus_reader();
+
+        const std::uint64_t jobId = ++latestJobId_;
+        const std::string lang = platform_language_tag(uiState_.language);
+        const std::string token =
+            authSession_.has_value() ? authSession_->accessToken : std::string{};
+        const bool isImg = WindowsDocumentImportClient::is_image_extension(path);
+
+        ocrThread_ = std::thread([this, jobId, path, lang, token, isImg]() {
+            OcrJobResult result;
+            result.jobId = jobId;
+            try {
+                WindowsDocumentImportClient client;
+                result.document = client.extract_file_remote(
+                    path, lang, isImg ? "HANDWRITTEN_IMAGE" : "PRINTED_IMAGE",
+                    token);
+                result.succeeded = true;
+            } catch (const std::exception& error) {
+                result.succeeded = false;
+                result.errorMessage = error.what();
+            }
+            {
+                std::lock_guard<std::mutex> lock(resultMutex_);
+                pendingResult_ = std::move(result);
+            }
+            if (!shuttingDown_.load() && hwnd_ != nullptr) {
+                PostMessageW(hwnd_, kMsgOcrCompleted,
+                             static_cast<WPARAM>(jobId), 0);
+            }
+        });
+    }
+
+    void start_pkce_sign_in() {
+        if (platformBusy_.exchange(true)) {
+            tray_.show_notification(
+                L"Dyslexia Reader",
+                L"Platform sync or sign-in is already in progress.", false);
+            return;
+        }
+        if (platformThread_.joinable()) {
+            platformThread_.join();
+        }
+        tray_.show_notification(
+            L"Account Sign-In (PKCE)",
+            L"Opening your browser to authorize Dyslexia Reader Desktop...",
+            false);
+
+        platformThread_ = std::thread([this]() {
+            PlatformSyncResult result;
+            result.kind = PlatformSyncResult::Kind::PkceSignIn;
+            try {
+                WindowsPkceAuthClient authClient;
+                result.authSession = authClient.run_loopback_pkce_sign_in(120);
+                WindowsPlatformProfileClient profileClient;
+                const auto synced = profileClient.fetch_authenticated_profile(
+                    result.authSession->accessToken);
+                result.importedProfile = synced.profile;
+                result.profileEtag = synced.etag;
+            } catch (const std::exception& error) {
+                result.errorMessage = error.what();
+            }
+            {
+                std::scoped_lock lock(platformMutex_);
+                pendingPlatformResult_ = std::move(result);
+            }
+            if (!shuttingDown_.load() && hwnd_ != nullptr) {
+                PostMessageW(hwnd_, kMsgPlatformCompleted, 0, 0);
+            } else {
+                platformBusy_.store(false);
+            }
+        });
+    }
+
+    void mark_profile_dirty_for_sync() {
+        if (!authSession_.has_value()) {
+            return;
+        }
+        uiState_.profileSyncDirty = true;
+        persist_ui_state();
+    }
+
+    void sync_profile_now(bool forceOverwriteCloud = false) {
+        if (!authSession_.has_value()) {
+            start_pkce_sign_in();
+            return;
+        }
+        if (platformBusy_.exchange(true)) {
+            tray_.show_notification(
+                L"Dyslexia Reader",
+                L"Platform sync is already in progress.", false);
+            return;
+        }
+        if (platformThread_.joinable()) {
+            platformThread_.join();
+        }
+
+        const ReadingProfile localProfile = renderer_.profile();
+        const std::string token = authSession_->accessToken;
+        const std::string etag = uiState_.profileEtag;
+        const bool dirty = uiState_.profileSyncDirty || forceOverwriteCloud;
+
+        platformThread_ = std::thread(
+            [this, localProfile, token, etag, dirty, forceOverwriteCloud]() {
+                PlatformSyncResult result;
+                result.kind = PlatformSyncResult::Kind::AuthenticatedSync;
+                try {
+                    WindowsPlatformProfileClient client;
+                    std::string activeEtag = etag;
+                    if (activeEtag.empty() || forceOverwriteCloud) {
+                        const auto latest =
+                            client.fetch_authenticated_profile(token);
+                        activeEtag = latest.etag;
+                        if (!dirty) {
+                            result.importedProfile = latest.profile;
+                            result.profileEtag = latest.etag;
+                            {
+                                std::scoped_lock lock(platformMutex_);
+                                pendingPlatformResult_ = std::move(result);
+                            }
+                            if (!shuttingDown_.load() && hwnd_ != nullptr) {
+                                PostMessageW(hwnd_, kMsgPlatformCompleted, 0, 0);
+                            }
+                            return;
+                        }
+                    }
+                    const auto putRes = client.put_authenticated_profile(
+                        token, localProfile, activeEtag);
+                    if (putRes.conflict412) {
+                        result.conflict412 = true;
+                        const auto latest =
+                            client.fetch_authenticated_profile(token);
+                        result.importedProfile = latest.profile;
+                        result.profileEtag = latest.etag;
+                    } else {
+                        result.importedProfile = putRes.profile;
+                        result.profileEtag = putRes.etag;
+                    }
+                } catch (const std::exception& error) {
+                    result.errorMessage = error.what();
+                }
+                {
+                    std::scoped_lock lock(platformMutex_);
+                    pendingPlatformResult_ = std::move(result);
+                }
+                if (!shuttingDown_.load() && hwnd_ != nullptr) {
+                    PostMessageW(hwnd_, kMsgPlatformCompleted, 0, 0);
+                } else {
+                    platformBusy_.store(false);
+                }
+            });
+    }
+
+    void sign_out_account() {
+        WindowsPkceAuthClient::clear_session_dpapi();
+        authSession_.reset();
+        uiState_.profileEtag.clear();
+        uiState_.profileSyncDirty = false;
+        persist_ui_state();
+        tray_.show_notification(
+            L"Signed Out",
+            L"Cleared encrypted credentials from Windows Credential Manager.",
+            false);
+    }
+
+    void prefetch_next_page_tts(const ReadingDocument& doc,
+                                const std::string& voiceId) {
+        if (!cloudSpeechClient_ || !uiState_.cloudConsentAccepted ||
+            doc.pages.size() <= 1 ||
+            doc.activePageIndex + 1 >= doc.pages.size()) {
+            return;
+        }
+        const std::u16string nextText = doc.pages[doc.activePageIndex + 1].text;
+        if (nextText.empty() || nextText.size() > 2500) {
+            return;
+        }
+        if (prefetchBusy_.exchange(true)) {
+            return;
+        }
+        if (prefetchThread_.joinable()) {
+            prefetchThread_.join();
+        }
+        const std::string resolvedVoice =
+            (voiceId == "ro-RO-Wavenet-B" || voiceId == "ro-RO-Standard-B" ||
+             voiceId == "en-US-Neural2-F" || voiceId == "en-GB-Neural2-A")
+                ? voiceId
+                : (uiState_.language == ReaderLanguage::Romanian
+                       ? std::string("ro-RO-Wavenet-B")
+                       : std::string("en-US-Neural2-F"));
+        auto client = cloudSpeechClient_;
+        prefetchThread_ = std::thread([this, client, nextText, resolvedVoice]() {
+            try {
+                CloudSpeechRequest req;
+                req.text = nextText;
+                req.voiceId = resolvedVoice;
+                req.rate = 1.0F;
+                (void)client->synthesize(req);
+            } catch (...) {
+                // Best-effort next-page cache warm only; never surface errors.
+            }
+            prefetchBusy_.store(false);
+        });
+    }
+
     void share_profile_to_platform() {
         if (platformBusy_.exchange(true)) {
             tray_.show_notification(
@@ -1110,6 +1431,9 @@ public:
         }
         if (platformThread_.joinable()) {
             platformThread_.join();
+        }
+        if (prefetchThread_.joinable()) {
+            prefetchThread_.join();
         }
         const ReadingProfile snapshot = renderer_.profile();
         tray_.show_notification(
@@ -1169,6 +1493,9 @@ public:
         if (platformThread_.joinable()) {
             platformThread_.join();
         }
+        if (prefetchThread_.joinable()) {
+            prefetchThread_.join();
+        }
         tray_.show_notification(
             L"Dyslexia Reader",
             L"Downloading reading profile from Platform...", false);
@@ -1222,6 +1549,9 @@ public:
         if (platformThread_.joinable()) {
             platformThread_.join();
         }
+        if (prefetchThread_.joinable()) {
+            prefetchThread_.join();
+        }
         if (hwnd_ != nullptr) {
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
@@ -1263,6 +1593,9 @@ private:
             return 0;
         case kMsgPlatformCompleted:
             finish_platform_workflow();
+            return 0;
+        case kMsgStartHandwritingSnip:
+            start_handwriting_snip_workflow();
             return 0;
         default:
             return DefWindowProcW(hwnd_, msg, wParam, lParam);
@@ -1395,8 +1728,114 @@ private:
             return;
         }
 
-        renderer_.set_document(result->document);
+        apply_imported_document(std::move(result->document));
+    }
+
+    static std::string platform_language_tag(ReaderLanguage lang) {
+        switch (lang) {
+        case ReaderLanguage::Romanian:
+            return "ro-RO";
+        case ReaderLanguage::BilingualEnRo:
+            return "bilingual-en-ro";
+        case ReaderLanguage::English:
+        default:
+            return "en-US";
+        }
+    }
+
+    void apply_imported_document(ReadingDocument incoming) {
+        showingWelcomeDoc_ = false;
+        if (uiState_.appendNextSnip && !renderer_.document().text.empty()) {
+            ReadingDocument combined = renderer_.document();
+            WindowsDocumentImportClient::append_document_pages(combined, incoming);
+            renderer_.set_document(combined);
+        } else {
+            if (incoming.pages.empty()) {
+                incoming.pages.push_back(
+                    {1, incoming.text, 1.0F, incoming.reconstructedWords});
+                incoming.activePageIndex = 0;
+            }
+            renderer_.set_document(incoming);
+        }
         show_and_focus_reader();
+    }
+
+    void start_handwriting_snip_workflow() {
+        if (shuttingDown_.load() || captureActive_ || ocrBusy_.load()) {
+            return;
+        }
+        if (!ensure_cloud_consent(L"Handwriting ML OCR Snip")) {
+            return;
+        }
+        remember_external_foreground_window();
+        captureActive_ = true;
+        quickPill_.set_visible(false);
+        const bool wasVisible = renderer_.is_visible();
+        if (wasVisible) {
+            renderer_.show(SW_HIDE);
+            Sleep(80);
+        }
+
+        std::optional<CapturedImage> captured;
+        try {
+            captured = capturer_.capture_selection();
+        } catch (...) {
+        }
+        captureActive_ = false;
+        if (!captured.has_value()) {
+            if (wasVisible) show_and_focus_reader();
+            return;
+        }
+
+        if (ocrThread_.joinable()) {
+            ocrThread_.join();
+        }
+        showingWelcomeDoc_ = false;
+        renderer_.set_snippet_anchor_rect(captured->desktopBounds);
+        renderer_.set_document(build_reading_document_from_utf16(
+            u"Uploading handwritten snip to Platform ML OCR...\n\n"
+            u"Automatically falls back to offline Tesseract OCR if unreachable."));
+        show_and_focus_reader();
+
+        const std::uint64_t jobId = ++latestJobId_;
+        ocrBusy_.store(true);
+        CapturedImage imgCopy = std::move(*captured);
+        const std::string lang = platform_language_tag(uiState_.language);
+        const std::string token =
+            authSession_.has_value() ? authSession_->accessToken : std::string{};
+
+        ocrThread_ = std::thread(
+            [this, jobId, img = std::move(imgCopy), lang, token]() mutable {
+                OcrJobResult result;
+                result.jobId = jobId;
+                try {
+                    const auto pngBytes =
+                        WindowsDocumentImportClient::encode_captured_image_to_png(img);
+                    WindowsDocumentImportClient client;
+                    result.document = client.extract_bytes_remote(
+                        "handwriting-snip.png", "image/png", pngBytes, lang,
+                        "trocr", "HANDWRITTEN_IMAGE", token);
+                    result.succeeded = true;
+                } catch (const std::exception&) {
+                    // Graceful offline fallback to local Tesseract OCR
+                    try {
+                        const OcrResult ocr = ocrEngine_.recognize(img);
+                        result.document = rebuilder_.rebuild(ocr);
+                        result.succeeded = true;
+                    } catch (const std::exception& fallbackErr) {
+                        result.succeeded = false;
+                        result.errorMessage = fallbackErr.what();
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lock(resultMutex_);
+                    pendingResult_ = std::move(result);
+                }
+                if (!shuttingDown_.load() && hwnd_ != nullptr) {
+                    PostMessageW(hwnd_, kMsgOcrCompleted,
+                                 static_cast<WPARAM>(jobId), 0);
+                }
+            });
     }
 
     void finish_platform_workflow() {
@@ -1439,6 +1878,70 @@ private:
             return;
         }
 
+        if (result->kind == PlatformSyncResult::Kind::PkceSignIn &&
+            result->authSession.has_value()) {
+            authSession_ = result->authSession;
+            uiState_.profileEtag = result->profileEtag;
+            uiState_.profileSyncDirty = false;
+            persist_ui_state();
+            if (result->importedProfile.has_value()) {
+                renderer_.set_profile(*result->importedProfile);
+                try {
+                    profileStore_.save(*result->importedProfile);
+                } catch (...) {
+                }
+            }
+            tray_.show_notification(
+                L"Signed In (PKCE)",
+                L"Connected account " + signed_in_label() +
+                    L" with encrypted DPAPI token storage.",
+                false);
+            return;
+        }
+
+        if (result->kind == PlatformSyncResult::Kind::AuthenticatedSync) {
+            if (result->conflict412) {
+                const int keepLocal = MessageBoxW(
+                    renderer_.hwnd(),
+                    L"Your reading profile was updated on another device (HTTP 412 ETag conflict).\n\n"
+                    L"Click YES to keep your local Desktop profile and overwrite the cloud copy.\n"
+                    L"Click NO to adopt the latest cloud profile locally.",
+                    L"Profile Sync Conflict (412)",
+                    MB_YESNO | MB_ICONQUESTION);
+                if (keepLocal == IDYES) {
+                    uiState_.profileEtag = result->profileEtag;
+                    persist_ui_state();
+                    sync_profile_now(true);
+                } else if (result->importedProfile.has_value()) {
+                    uiState_.profileEtag = result->profileEtag;
+                    uiState_.profileSyncDirty = false;
+                    persist_ui_state();
+                    renderer_.set_profile(*result->importedProfile);
+                    try {
+                        profileStore_.save(*result->importedProfile);
+                    } catch (...) {
+                    }
+                }
+                return;
+            }
+            uiState_.profileEtag = result->profileEtag;
+            uiState_.profileSyncDirty = false;
+            persist_ui_state();
+            if (result->importedProfile.has_value()) {
+                renderer_.set_profile(*result->importedProfile);
+                try {
+                    profileStore_.save(*result->importedProfile);
+                } catch (...) {
+                }
+            }
+            tray_.show_notification(
+                L"Profile Synced",
+                L"Synchronized reading profile with Platform (ETag " +
+                    wide_from_utf8_lossy(result->profileEtag) + L").",
+                false);
+            return;
+        }
+
         if (result->importedProfile.has_value()) {
             renderer_.set_profile(*result->importedProfile);
             try {
@@ -1458,10 +1961,13 @@ private:
     }
 
     struct PlatformSyncResult {
-        enum class Kind { Import, Share };
+        enum class Kind { Import, Share, PkceSignIn, AuthenticatedSync };
         Kind kind = Kind::Import;
         std::string shareCode;
         std::optional<ReadingProfile> importedProfile;
+        std::optional<StoredAuthSession> authSession;
+        std::string profileEtag;
+        bool conflict412 = false;
         std::string errorMessage;
     };
 
@@ -1496,6 +2002,10 @@ private:
 
     QuickAccessPillWindow quickPill_;
     DesktopUiState uiState_{};
+    std::optional<StoredAuthSession> authSession_;
+    std::shared_ptr<ICloudSpeechClient> cloudSpeechClient_;
+    std::atomic_bool prefetchBusy_{false};
+    std::thread prefetchThread_;
     HWND lastExternalWindow_ = nullptr;
     SavedCompanionState savedCompanion_{};
     bool showingWelcomeDoc_ = true;
@@ -1520,11 +2030,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         ApartmentGuard apartment;
 
         FontResourceLoader fontLoader(instance);
+        std::unique_ptr<WindowsCloudSpeechClient> rawCloudClient;
+        std::unique_ptr<WindowsAudioCache> audioCache;
+        std::shared_ptr<ICloudSpeechClient> cachingCloudClient;
         std::unique_ptr<WindowsSpeechEngine> speechEngine;
         try {
+            rawCloudClient = std::make_unique<WindowsCloudSpeechClient>(
+                WindowsPlatformProfileClient::default_platform_base_url(),
+                []() -> std::string {
+                    const auto session =
+                        WindowsPkceAuthClient::load_session_dpapi();
+                    return session.has_value() ? session->accessToken
+                                               : std::string{};
+                });
+            audioCache = std::make_unique<WindowsAudioCache>();
+            cachingCloudClient = std::make_shared<CachingCloudSpeechClient>(
+                *rawCloudClient, *audioCache, "platform-v1");
             speechEngine = std::make_unique<WindowsSpeechEngine>(
-                std::make_shared<WindowsCloudSpeechClient>(
-                    WindowsPlatformProfileClient::default_platform_base_url()));
+                cachingCloudClient);
         } catch (const std::exception& error) {
             OutputDebugStringA("Speech engine initialization warning: ");
             OutputDebugStringA(error.what());
@@ -1551,6 +2074,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
                         L"Dyslexia Reader", MB_OK | MB_ICONERROR);
             return 1;
         }
+        coordinator.set_cloud_speech_client(cachingCloudClient);
+        coordinator.load_saved_auth_session();
 
         renderer.set_hide_on_close(true);
         renderer.set_profile(initialProfile);
@@ -1570,6 +2095,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
                     OutputDebugStringA(error.what());
                     OutputDebugStringA("\n");
                 }
+                coordinator.mark_profile_dirty_for_sync();
             });
         renderer.set_on_mode_changed([&coordinator](ReaderMode mode) {
             if (mode == ReaderMode::Focus) {
@@ -1608,6 +2134,32 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         renderer.set_on_switch_layout_requested(
             [&coordinator](DesktopLayoutVariant v) {
                 coordinator.switch_layout(v);
+            });
+        renderer.set_on_open_file_requested(
+            [&coordinator]() { coordinator.open_file_dialog_and_import(); });
+        renderer.set_on_file_dropped([&coordinator](const std::wstring& path) {
+            coordinator.import_file_path(std::filesystem::path(path));
+        });
+        renderer.set_on_handwriting_snip_requested(
+            [&coordinator]() { coordinator.request_handwriting_snip(); });
+        renderer.set_on_toggle_append_snip_requested(
+            [&coordinator]() { coordinator.toggle_append_snip(); });
+        renderer.set_is_append_snip_enabled(
+            [&coordinator]() { return coordinator.is_append_snip_enabled(); });
+        renderer.set_on_pkce_sign_in_requested(
+            [&coordinator]() { coordinator.start_pkce_sign_in(); });
+        renderer.set_on_sync_profile_now_requested(
+            [&coordinator]() { coordinator.sync_profile_now(false); });
+        renderer.set_on_sign_out_requested(
+            [&coordinator]() { coordinator.sign_out_account(); });
+        renderer.set_signed_in_account_label(
+            [&coordinator]() { return coordinator.signed_in_label(); });
+        renderer.set_on_before_cloud_speech([&coordinator]() {
+            return coordinator.ensure_cloud_consent(L"Cloud Neural Speech");
+        });
+        renderer.set_on_cloud_speech_started(
+            [&coordinator](const ReadingDocument& doc, const std::string& voiceId) {
+                coordinator.prefetch_next_page_tts(doc, voiceId);
             });
 
         renderer.create_reader_window(instance);
@@ -1671,6 +2223,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         };
         trayCallbacks.onShowShortcutsRequested = [&renderer]() {
             renderer.show_shortcut_help_overlay();
+        };
+        trayCallbacks.onOpenFileRequested = [&coordinator]() {
+            coordinator.open_file_dialog_and_import();
+        };
+        trayCallbacks.onHandwritingSnipRequested = [&coordinator]() {
+            coordinator.request_handwriting_snip();
+        };
+        trayCallbacks.onToggleAppendSnipRequested = [&coordinator]() {
+            coordinator.toggle_append_snip();
+        };
+        trayCallbacks.isAppendSnipEnabled = [&coordinator]() {
+            return coordinator.is_append_snip_enabled();
         };
 
         if (!tray.create(instance, std::move(trayCallbacks))) {

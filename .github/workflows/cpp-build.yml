@@ -2,7 +2,7 @@ name: C++ Desktop CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feat/**" ]
   pull_request:
     branches: [ "main", "feature/macos-desktop-app" ]
 
