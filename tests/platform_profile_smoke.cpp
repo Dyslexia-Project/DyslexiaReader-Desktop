@@ -180,11 +180,19 @@ int main() {
         CHECK(WindowsPkceAuthClient::generate_code_verifier().size() == 43);
 
         const std::wstring testTarget = L"DyslexiaReaderDesktop/SmokeTestToken";
-        StoredAuthSession sample{"jwt-test-token-123", "student@example.com", "Student", "dev-1"};
+        StoredAuthSession sample;
+        sample.accessToken = "jwt-test-token-123";
+        sample.refreshToken = "refresh-opaque-456";
+        sample.expiresAtEpochSec = 1900000000;
+        sample.email = "student@example.com";
+        sample.displayName = "Student";
+        sample.deviceId = "dev-1";
         CHECK(WindowsPkceAuthClient::save_session_dpapi(sample, testTarget));
         const auto loaded = WindowsPkceAuthClient::load_session_dpapi(testTarget);
         CHECK(loaded.has_value());
         CHECK(loaded->accessToken == sample.accessToken);
+        CHECK(loaded->refreshToken == sample.refreshToken);
+        CHECK(loaded->expiresAtEpochSec == sample.expiresAtEpochSec);
         CHECK(loaded->email == sample.email);
         WindowsPkceAuthClient::clear_session_dpapi(testTarget);
         CHECK(!WindowsPkceAuthClient::load_session_dpapi(testTarget).has_value());

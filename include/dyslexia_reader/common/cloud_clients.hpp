@@ -27,12 +27,22 @@ private:
     SpeechWireFormat format_;
 };
 
+struct SyncedProfileResult {
+    ReadingProfile profile;
+    std::string etag;
+    bool conflict412 = false;
+    bool notFound404 = false;
+};
+
 class ProfileShareClient final {
 public:
     ProfileShareClient(IHttpTransport& transport, std::string baseUrl,
                        BearerTokenProvider tokenProvider = {});
     std::string share_profile(const ReadingProfile& profile);
     ReadingProfile fetch_profile(const std::string& shareCode);
+    SyncedProfileResult fetch_authenticated_profile();
+    SyncedProfileResult put_authenticated_profile(
+        const ReadingProfile& profile, const std::string& ifMatchEtag = {});
 
     static std::string normalize_share_code(const std::string& rawCode);
     static std::string serialize_profile(const ReadingProfile& profile);
@@ -74,6 +84,10 @@ public:
     DocumentExtractionClient(IHttpTransport& transport, std::string baseUrl,
                              BearerTokenProvider tokenProvider = {});
     DocumentExtractionResult extract(const DocumentExtractionRequest& request);
+    DocumentExtractionResult extract_multipart(
+        const DocumentExtractionRequest& request,
+        const std::string& model = "trocr",
+        const std::string& imageType = "");
 
 private:
     IHttpTransport& transport_;

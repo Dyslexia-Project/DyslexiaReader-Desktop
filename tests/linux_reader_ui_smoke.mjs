@@ -134,4 +134,36 @@ const beforeUnknown = calls.length;
 await action("unknown");
 assert.equal(calls.length, beforeUnknown);
 
+// Verify pagination, word syllable bar, PKCE account controls, and opt-in local study mode.
+assert.match(html, /id="pagination-bar"/u);
+assert.match(html, /id="prev-page-button"/u);
+assert.match(html, /id="next-page-button"/u);
+assert.match(html, /id="word-insight-bar"/u);
+assert.match(html, /id="pkce-signin-button"/u);
+assert.match(html, /id="sync-profile-button"/u);
+assert.match(html, /id="study-optin"/u);
+assert.match(html, /id="export-study-button"/u);
+assert.equal(ui.COMMANDS.setPage, "reader-set-page");
+assert.equal(ui.COMMANDS.wordSyllables, "word-syllables");
+assert.equal(ui.COMMANDS.authStartPkce, "auth-start-pkce");
+assert.equal(ui.COMMANDS.profileSync, "profile-sync");
+
+const recorder = ui.createUsabilityStudyRecorder();
+assert.equal(recorder.isEnabled(), false);
+recorder.record("ignored_while_off", { fontSizePt: 22 });
+assert.equal(recorder.snapshot().eventCount, 0);
+recorder.setEnabled(true);
+recorder.record("profile_saved", {
+  fontFamily: "Lexend",
+  fontSizePt: 24,
+  theme: "sepia",
+  secretDocumentText: "MUST NOT BE STORED"
+});
+const studySnap = recorder.snapshot();
+assert.equal(studySnap.piiIncluded, false);
+assert.equal(studySnap.documentTextIncluded, false);
+assert.equal(studySnap.eventCount, 2);
+assert.equal(studySnap.events[1].meta.secretDocumentText, undefined);
+assert.equal(studySnap.events[1].meta.fontFamily, "Lexend");
+
 console.log("linux_reader_ui_smoke: all checks passed");

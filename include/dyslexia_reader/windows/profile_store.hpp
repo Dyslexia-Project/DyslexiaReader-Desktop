@@ -18,6 +18,7 @@ struct DesktopUiState {
     bool appendNextSnip = false;
     std::string profileEtag;
     bool profileSyncDirty = false;
+    bool usabilityStudyOptIn = false;
 };
 
 class JsonReadingProfileStore final : public IReadingProfileStore {

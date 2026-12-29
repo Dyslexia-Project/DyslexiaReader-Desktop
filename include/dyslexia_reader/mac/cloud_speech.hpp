@@ -22,6 +22,7 @@ public:
     std::optional<TextRange> word() const;
     bool word_timing() const;
     bool sentence_timing() const;
+    bool quota_fallback_triggered() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

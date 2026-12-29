@@ -59,8 +59,10 @@ if(DYSLEXIA_BUILD_COMMON)
         src/common/async_executor.cpp
         src/common/bridge_router.cpp
         src/common/cloud_clients.cpp
+        src/common/credential_store.cpp
         src/common/http.cpp
         src/common/json_file.cpp
+        src/common/pkce_auth.cpp
         src/common/profile_store.cpp
         src/common/settings_store.cpp
         src/common/utf.cpp
@@ -70,6 +72,22 @@ if(DYSLEXIA_BUILD_COMMON)
     target_link_libraries(dyslexia_reader_common
         PUBLIC CURL::libcurl nlohmann_json::nlohmann_json Threads::Threads
     )
+    if(APPLE)
+        find_library(DYSLEXIA_MAC_SECURITY Security REQUIRED)
+        find_library(DYSLEXIA_MAC_COREFOUNDATION CoreFoundation REQUIRED)
+        target_link_libraries(dyslexia_reader_common PRIVATE
+            "${DYSLEXIA_MAC_SECURITY}" "${DYSLEXIA_MAC_COREFOUNDATION}"
+        )
+    elseif(UNIX)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
+            if(TARGET PkgConfig::LIBSECRET)
+                target_link_libraries(dyslexia_reader_common PRIVATE PkgConfig::LIBSECRET)
+                target_compile_definitions(dyslexia_reader_common PRIVATE DYSLEXIA_HAS_LIBSECRET=1)
+            endif()
+        endif()
+    endif()
     target_compile_options(dyslexia_reader_common PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-pedantic>
     )
@@ -257,6 +275,7 @@ configure_file(resources/ocr_build_paths.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/gen
 # ==============================================================================
 add_library(dyslexia_reader_core
     src/caching_cloud_speech_client.cpp
+    src/common/syllables.cpp
     src/paragraph_rebuilder.cpp
 )
 target_include_directories(dyslexia_reader_core PUBLIC include)
@@ -451,7 +470,7 @@ add_test(NAME cloud_speech_cache_smoke COMMAND cloud_speech_cache_smoke)
 if(DYSLEXIA_BUILD_COMMON)
     add_executable(common_smoke tests/common_smoke.cpp)
     target_compile_features(common_smoke PRIVATE cxx_std_17)
-    target_link_libraries(common_smoke PRIVATE dyslexia_reader_common)
+    target_link_libraries(common_smoke PRIVATE dyslexia_reader_common dyslexia_reader_core)
 
     target_compile_definitions(common_smoke PRIVATE
         DYSLEXIA_PLATFORM_OPENAPI_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/contracts/platform-openapi-v1.json\"

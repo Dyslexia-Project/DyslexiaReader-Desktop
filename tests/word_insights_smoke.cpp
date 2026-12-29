@@ -1,4 +1,5 @@
 #include "dyslexia_reader/windows/word_insights.hpp"
+#include "dyslexia_reader/common/syllables.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -136,6 +137,20 @@ int main() {
         win.close_tab(1);
         CHECK(win.tab_count() == 1);
         CHECK(win.active_word() == "clarity");
+    }
+
+    // 6. EN & RO UTF-8 syllable breakdown.
+    {
+        const auto enParts = common::split_syllables_utf8("comprehensible");
+        CHECK(enParts.size() >= 4);
+        CHECK(common::format_syllables_utf8("comprehensible").find("\xC2\xB7") !=
+              std::string::npos);
+        const auto roParts = common::split_syllables_utf8(
+            "\xC3\xAE" "nv\xC4\x83\xC8\x9B" "area");  // învățarea
+        CHECK(roParts.size() >= 3);
+        const auto shortParts = common::split_syllables_utf8("cat");
+        CHECK(shortParts.size() == 1);
+        CHECK(shortParts[0] == "cat");
     }
 
     std::cout << "word_insights_smoke: ALL CHECKS PASSED\n";

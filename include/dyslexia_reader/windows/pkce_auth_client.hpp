@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -7,6 +8,8 @@ namespace dyslexia_reader::windows {
 
 struct StoredAuthSession {
     std::string accessToken;
+    std::string refreshToken;
+    std::int64_t expiresAtEpochSec = 0;
     std::string email;
     std::string displayName;
     std::string deviceId;
@@ -34,6 +37,10 @@ public:
 
     [[nodiscard]] StoredAuthSession run_loopback_pkce_sign_in(
         int timeoutSeconds = 120) const;
+
+    [[nodiscard]] std::optional<StoredAuthSession> refresh_session_if_needed(
+        const StoredAuthSession& current,
+        int refreshWindowSeconds = 60) const;
 
 private:
     std::wstring platformBaseUrl_;
