@@ -567,6 +567,7 @@ void test_pkce_etag_quota_fallback_and_syllables() {
     const auto profileJson = ProfileShareClient::serialize_profile(baseProfile);
     syncTransport.enqueue_response({200, {{"ETag", "\"etag-v1\""}}, profileJson});
     syncTransport.enqueue_response({412, {}, R"({"error":"precondition_failed"})"});
+    syncTransport.enqueue_response({200, {{"ETag", "\"etag-v2\""}}, profileJson});
     ProfileShareClient syncClient(syncTransport, "https://platform.example.test",
                                   [] { return "jwt-b"; });
     const auto fetched = syncClient.fetch_authenticated_profile();
@@ -576,8 +577,9 @@ void test_pkce_etag_quota_fallback_and_syllables() {
     const auto conflicted =
         syncClient.put_authenticated_profile(baseProfile, "\"etag-v0\"");
     CHECK(conflicted.conflict412);
+    CHECK(conflicted.etag == "\"etag-v2\"");
     const auto syncCalls = syncTransport.requests();
-    CHECK(syncCalls.size() == 2);
+    CHECK(syncCalls.size() == 3);
     CHECK(syncCalls[1].headers.at("If-Match") == "\"etag-v0\"");
 
     // Multipart document extraction client.
