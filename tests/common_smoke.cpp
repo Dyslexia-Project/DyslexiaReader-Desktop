@@ -608,7 +608,7 @@ void test_pkce_etag_quota_fallback_and_syllables() {
     const auto roSyllables = split_syllables_utf8("universitate");
     CHECK(roSyllables.size() >= 4);
     const auto roDiacritic =
-        format_syllables_utf8("cuno\xC8\x99tin\xC8\x9Be", "-");
+        format_syllables_utf8("cuno\xC8\x99tin\xC8\x9B" "e", "-");
     CHECK(roDiacritic.find('-') != std::string::npos);
 }
 

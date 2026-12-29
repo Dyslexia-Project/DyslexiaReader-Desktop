@@ -805,7 +805,7 @@ struct AppHost {
             dyslexia_reader::common::CurlHttpTransport transport;
             dyslexia_reader::common::PkceAuthClient authClient(
                 transport, mac_platform_base_url(), mac_web_base_url());
-            NSString* hostName = [[NSHost currentHost] localizedName];
+            NSString* hostName = [[NSProcessInfo processInfo] hostName];
             std::string devName = hostName
                 ? std::string("macOS — ") + [hostName UTF8String]
                 : std::string("macOS Desktop");
