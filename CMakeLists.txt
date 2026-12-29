@@ -470,7 +470,7 @@ add_test(NAME cloud_speech_cache_smoke COMMAND cloud_speech_cache_smoke)
 if(DYSLEXIA_BUILD_COMMON)
     add_executable(common_smoke tests/common_smoke.cpp)
     target_compile_features(common_smoke PRIVATE cxx_std_17)
-    target_link_libraries(common_smoke PRIVATE dyslexia_reader_common)
+    target_link_libraries(common_smoke PRIVATE dyslexia_reader_common dyslexia_reader_core)
 
     target_compile_definitions(common_smoke PRIVATE
         DYSLEXIA_PLATFORM_OPENAPI_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/contracts/platform-openapi-v1.json\"
