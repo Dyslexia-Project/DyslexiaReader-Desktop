@@ -599,10 +599,36 @@ void test_pkce_etag_quota_fallback_and_syllables() {
     CHECK(exchanged.accessToken == "jwt-a");
     CHECK(exchanged.refreshToken == "ref-a");
     CHECK(exchanged.deviceId == "d1");
+    CHECK(exchanged.email == "u@test.org");
+    CHECK(exchanged.displayName == "U");
     const auto refreshed = authClient.refresh_session(exchanged);
     CHECK(refreshed.has_value());
     CHECK(refreshed->accessToken == "jwt-b");
     CHECK(refreshed->refreshToken == "ref-b");
+
+    // PKCE exchange handles user.name fallback, null optional fields, and invalid JSON.
+    authTransport.enqueue_response(
+        {200,
+         {},
+         R"({"accessToken":"jwt-c","refreshToken":null,"expiresIn":null,"user":{"email":"u2@test.org","name":"User Two"},"deviceId":null})"});
+    const auto exchangedFallback = authClient.exchange_code(
+        "code-456", "verifier-456", "http://127.0.0.1:43210/callback",
+        "Linux Desktop", "linux");
+    CHECK(exchangedFallback.accessToken == "jwt-c");
+    CHECK(exchangedFallback.refreshToken.empty());
+    CHECK(exchangedFallback.email == "u2@test.org");
+    CHECK(exchangedFallback.displayName == "User Two");
+
+    authTransport.enqueue_response({200, {}, "{invalid-json"});
+    bool rejectedInvalidAuthJson = false;
+    try {
+        (void)authClient.exchange_code(
+            "code-789", "verifier-789", "http://127.0.0.1:43210/callback",
+            "Linux Desktop", "linux");
+    } catch (const ReaderError& err) {
+        rejectedInvalidAuthJson = err.code() == ReaderErrorCode::NetworkFailed;
+    }
+    CHECK(rejectedInvalidAuthJson);
 
     // CloudSpeechClient Idempotency-Key + 402 QuotaExceededFallback.
     FakeHttpTransport quotaTransport;
