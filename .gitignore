@@ -13,3 +13,12 @@ artifact/
 .idea/
 .vscode/
 
+# Local environment secrets and signing certificates
+.env
+.env.*
+**/.env
+**/.env.*
+*.pfx
+*.p12
+
+
