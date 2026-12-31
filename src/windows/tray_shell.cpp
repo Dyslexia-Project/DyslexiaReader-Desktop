@@ -37,6 +37,7 @@ constexpr UINT kCmdLangRomanian = 4022;
 constexpr UINT kCmdLangBilingual = 4023;
 constexpr UINT kCmdToggleQuickPill = 4031;
 constexpr UINT kCmdToggleAutoTile = 4032;
+constexpr UINT kCmdToggleDockSide = 4034;
 constexpr UINT kCmdShowShortcuts = 4033;
 
 struct HotkeySpec {
@@ -268,6 +269,10 @@ void WindowsTrayShell::show_context_menu() const {
     AppendMenuW(menu, MF_STRING | (autoTileEnabled ? MF_CHECKED : 0),
                 kCmdToggleAutoTile,
                 L"Auto-Tile Source Window in Sidecar (60/40)");
+    const bool dockLeft = callbacks_.isDockLeft ? callbacks_.isDockLeft() : false;
+    AppendMenuW(menu, MF_STRING | (dockLeft ? MF_CHECKED : 0),
+                kCmdToggleDockSide,
+                L"Dock Sidecar on Left Edge (else Right)");
     AppendMenuW(menu, MF_STRING, kCmdShowShortcuts,
                 L"Keyboard & Mouse Shortcuts\tF1");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -358,6 +363,11 @@ void WindowsTrayShell::show_context_menu() const {
     case kCmdToggleAutoTile:
         if (callbacks_.onToggleAutoTileRequested) {
             callbacks_.onToggleAutoTileRequested();
+        }
+        break;
+    case kCmdToggleDockSide:
+        if (callbacks_.onToggleDockSideRequested) {
+            callbacks_.onToggleDockSideRequested();
         }
         break;
     case kCmdShowShortcuts:

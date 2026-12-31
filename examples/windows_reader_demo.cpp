@@ -879,11 +879,16 @@ public:
         if (mon == nullptr || !GetMonitorInfoW(mon, &mi)) {
             return;
         }
-        const int availW = sidecarRect.left - mi.rcWork.left;
+        // When the sidecar docks on the left, the companion tiles into the
+        // space on the right of it (and vice versa).
+        const bool dockLeft = renderer_.is_sidecar_dock_left();
+        const int availW = dockLeft ? (mi.rcWork.right - sidecarRect.right)
+                                    : (sidecarRect.left - mi.rcWork.left);
         const int availH = mi.rcWork.bottom - mi.rcWork.top;
         if (availW < 360 || availH < 280) {
             return;
         }
+        const int tileX = dockLeft ? sidecarRect.right : mi.rcWork.left;
         if (!savedCompanion_.hasPlacement || savedCompanion_.hwnd != target) {
             if (savedCompanion_.hasPlacement && savedCompanion_.hwnd != target) {
                 restore_tiled_companion();
@@ -899,8 +904,23 @@ public:
         if (IsZoomed(target)) {
             ShowWindow(target, SW_RESTORE);
         }
-        SetWindowPos(target, nullptr, mi.rcWork.left, mi.rcWork.top, availW,
-                     availH, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetLastError(0);
+        if (!SetWindowPos(target, nullptr, tileX, mi.rcWork.top,
+                          availW, availH, SWP_NOZORDER | SWP_NOACTIVATE)) {
+            const DWORD err = GetLastError();
+            // UIPI blocks repositioning UAC-elevated source windows from a
+            // non-elevated reader. Surface a non-blocking notice and stop
+            // retrying instead of silently failing.
+            if (err == ERROR_ACCESS_DENIED) {
+                renderer_.set_status_message(
+                    L"Can't auto-tile that window (it runs as administrator). "
+                    L"Move it manually, or turn off Auto-Tile.");
+            } else {
+                renderer_.set_status_message(
+                    L"Couldn't tile the source window beside the sidecar.");
+            }
+            savedCompanion_ = {};
+        }
     }
 
     void handle_visibility_changed(bool activeVisible) {
@@ -965,6 +985,30 @@ public:
                 tile_companion_for_sidecar(rc);
             }
         }
+    }
+
+    void toggle_sidecar_dock_side() {
+        uiState_.sidecarDockLeft = !uiState_.sidecarDockLeft;
+        renderer_.set_sidecar_dock_left(uiState_.sidecarDockLeft);
+        persist_ui_state();
+        // Re-tile the companion against the new dock edge if auto-tile is on.
+        if (uiState_.autoTileSidecar &&
+            renderer_.layout_variant() == DesktopLayoutVariant::SidecarDock &&
+            renderer_.hwnd() != nullptr) {
+            RECT rc{};
+            if (GetWindowRect(renderer_.hwnd(), &rc)) {
+                tile_companion_for_sidecar(rc);
+            }
+        }
+        tray_.show_notification(
+            L"Sidecar Dock",
+            uiState_.sidecarDockLeft ? L"Docked on the left edge."
+                                     : L"Docked on the right edge.",
+            false);
+    }
+
+    bool is_sidecar_dock_left() const noexcept {
+        return uiState_.sidecarDockLeft;
     }
 
     void switch_language(ReaderLanguage lang) {
@@ -1273,9 +1317,9 @@ public:
         }
 
         showingWelcomeDoc_ = false;
-        renderer_.set_document(build_reading_document_from_utf16(
-            u"Extracting text from file via Platform...\n\n"
-            u"Offline features remain available if the cloud service is unreachable."));
+        renderer_.set_status_message(
+            L"Extracting text from file via Platform... "
+            L"(offline features remain available if the cloud is unreachable)");
         show_and_focus_reader();
 
         const std::uint64_t jobId = ++latestJobId_;
@@ -1711,12 +1755,10 @@ private:
 
         showingWelcomeDoc_ = false;
         renderer_.set_snippet_anchor_rect(captured->desktopBounds);
-        renderer_.set_document(build_reading_document_from_utf16(
+        renderer_.set_status_message(
             uiState_.language == ReaderLanguage::Romanian
-                ? u"Se recunoa\u0219te textul selectat cu Tesseract OCR (Rom\u00E2n\u0103)...\n\n"
-                  u"Textul reformatat va ap\u0103rea \u00Eentr-o clip\u0103."
-                : u"Recognizing captured text with Tesseract OCR...\n\n"
-                  u"Your formatted text will appear in a moment."));
+                ? L"Se recunoa\u0219te textul selectat cu Tesseract OCR (Rom\u00E2n\u0103)..."
+                : L"Recognizing captured text with Tesseract OCR...");
         show_and_focus_reader();
 
         const std::uint64_t jobId = ++latestJobId_;
@@ -1767,9 +1809,9 @@ private:
         if (!result->succeeded) {
             tray_.show_notification(
                 L"OCR Failed", wide_from_utf8_lossy(result->errorMessage), true);
-            renderer_.set_document(build_reading_document_from_utf8(
-                "Could not extract text from the selected area.\n\nDetails: " +
-                result->errorMessage));
+            renderer_.set_status_message(wide_from_utf8_lossy(
+                "OCR failed: " + result->errorMessage +
+                " (your current text is unchanged)"));
             show_and_focus_reader();
             return;
         }
@@ -1778,13 +1820,14 @@ private:
             tray_.show_notification(
                 L"No Text Detected",
                 L"No readable text was found in that screen region.", true);
-            renderer_.set_document(build_reading_document_from_utf16(
-                u"No readable text was detected in the captured region.\n\n"
-                u"Try capturing a slightly larger region containing clear text."));
+            renderer_.set_status_message(
+                L"No readable text detected. Try a larger region with clearer "
+                L"text (your current text is unchanged).");
             show_and_focus_reader();
             return;
         }
 
+        renderer_.set_status_message(std::wstring{});
         apply_imported_document(std::move(result->document));
     }
 
@@ -1802,6 +1845,9 @@ private:
 
     void apply_imported_document(ReadingDocument incoming) {
         showingWelcomeDoc_ = false;
+        // The in-flight status strip is advisory; clear it once real content
+        // lands so it never lingers over the reading page.
+        renderer_.set_status_message(std::wstring{});
         if (uiState_.appendNextSnip && !renderer_.document().text.empty()) {
             ReadingDocument combined = renderer_.document();
             WindowsDocumentImportClient::append_document_pages(combined, incoming);
@@ -1849,9 +1895,9 @@ private:
         }
         showingWelcomeDoc_ = false;
         renderer_.set_snippet_anchor_rect(captured->desktopBounds);
-        renderer_.set_document(build_reading_document_from_utf16(
-            u"Uploading handwritten snip to Platform ML OCR...\n\n"
-            u"Automatically falls back to offline Tesseract OCR if unreachable."));
+        renderer_.set_status_message(
+            L"Uploading handwritten snip to Platform ML OCR... "
+            L"(offline Tesseract fallback if unreachable)");
         show_and_focus_reader();
 
         const std::uint64_t jobId = ++latestJobId_;
@@ -2147,6 +2193,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         renderer.set_compact_toolbar(initialUiState.compactToolbar);
         renderer.set_language(initialUiState.language);
         renderer.set_layout_variant(initialUiState.layoutVariant);
+        renderer.set_sidecar_dock_left(initialUiState.sidecarDockLeft);
         renderer.set_mode(initialUiState.mode);
         renderer.set_document(build_welcome_document(initialUiState.language));
 
@@ -2292,6 +2339,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine,
         };
         trayCallbacks.isAutoTileEnabled = [&coordinator]() {
             return coordinator.is_auto_tile_enabled();
+        };
+        trayCallbacks.onToggleDockSideRequested = [&coordinator]() {
+            coordinator.toggle_sidecar_dock_side();
+        };
+        trayCallbacks.isDockLeft = [&coordinator]() {
+            return coordinator.is_sidecar_dock_left();
         };
         trayCallbacks.onShowShortcutsRequested = [&renderer]() {
             renderer.show_shortcut_help_overlay();

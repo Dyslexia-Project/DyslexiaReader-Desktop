@@ -13,7 +13,11 @@ struct DesktopUiState {
     ReaderLanguage language = ReaderLanguage::English;
     bool compactToolbar = true;
     bool quickAccessPill = true;
-    bool autoTileSidecar = true;
+    // Opt-in: companion auto-tiling must not silently reflow a user's source
+    // window on every layout switch. Off by default; toggled via tray/button.
+    bool autoTileSidecar = false;
+    // Sidecar dock edge (false = right, the default). For dual-monitor setups.
+    bool sidecarDockLeft = false;
     bool cloudConsentAccepted = false;
     bool appendNextSnip = false;
     std::string profileEtag;

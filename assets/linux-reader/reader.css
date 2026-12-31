@@ -371,7 +371,7 @@ legend {
   min-height: 0;
   padding: 0 0.08em;
   border: 0;
-  border-bottom: 2px dotted currentColor;
+  border-bottom: 2px dotted var(--border);
   border-radius: 0;
   color: inherit;
   background: transparent;
@@ -379,8 +379,14 @@ legend {
   cursor: help;
 }
 
+.reconstructed-word-chip:hover,
+.reconstructed-word-chip:focus-visible {
+  border-bottom-color: var(--focus);
+}
+
 .word-highlight .reconstructed-word-chip {
   color: inherit;
+  border-bottom-color: var(--word-highlight-text);
 }
 
 .empty-state {

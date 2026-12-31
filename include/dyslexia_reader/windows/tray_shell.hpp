@@ -36,6 +36,8 @@ struct TrayCallbacks {
     std::function<bool()> isQuickPillEnabled;
     std::function<void()> onToggleAutoTileRequested;
     std::function<bool()> isAutoTileEnabled;
+    std::function<void()> onToggleDockSideRequested;
+    std::function<bool()> isDockLeft;
     std::function<void()> onShowShortcutsRequested;
     std::function<void()> onOpenFileRequested;
     std::function<void()> onHandwritingSnipRequested;
