@@ -273,24 +273,53 @@ PortableAuthSession PkceAuthClient::exchange_code(
                           "PKCE token exchange failed with HTTP " +
                               std::to_string(resp.statusCode));
     }
-    const Json parsed = Json::parse(resp.body);
-    PortableAuthSession session;
-    session.accessToken = parsed.value("accessToken", "");
-    session.refreshToken = parsed.value("refreshToken", "");
-    const auto expiresIn = parsed.value("expiresIn", std::int64_t{900});
-    session.expiresAtEpochSec =
-        current_epoch_seconds() + std::max<std::int64_t>(60, expiresIn);
-    session.deviceId = parsed.value("deviceId", "");
-    session.baseUrl = platformBaseUrl_;
-    if (parsed.contains("user") && parsed["user"].is_object()) {
-        session.email = parsed["user"].value("email", "");
-        session.displayName = parsed["user"].value("name", "");
-    }
-    if (session.accessToken.empty()) {
+    const auto optional_string = [](const Json& obj, const char* key)
+        -> std::string {
+        const auto it = obj.find(key);
+        if (it != obj.end() && it->is_string()) {
+            return it->get<std::string>();
+        }
+        return {};
+    };
+    try {
+        const Json parsed = Json::parse(resp.body);
+        if (!parsed.is_object()) {
+            throw ReaderError(ReaderErrorCode::NetworkFailed,
+                              "PKCE token response is not a JSON object");
+        }
+        PortableAuthSession session;
+        session.accessToken = optional_string(parsed, "accessToken");
+        session.refreshToken = optional_string(parsed, "refreshToken");
+        std::int64_t expiresIn = 900;
+        if (const auto it = parsed.find("expiresIn");
+            it != parsed.end() &&
+            (it->is_number_integer() || it->is_number_unsigned())) {
+            expiresIn = it->get<std::int64_t>();
+        }
+        session.expiresAtEpochSec =
+            current_epoch_seconds() + std::max<std::int64_t>(60, expiresIn);
+        session.deviceId = optional_string(parsed, "deviceId");
+        session.baseUrl = platformBaseUrl_;
+        if (const auto userIt = parsed.find("user");
+            userIt != parsed.end() && userIt->is_object()) {
+            session.email = optional_string(*userIt, "email");
+            session.displayName = optional_string(*userIt, "displayName");
+            if (session.displayName.empty()) {
+                session.displayName = optional_string(*userIt, "name");
+            }
+        }
+        if (session.accessToken.empty()) {
+            throw ReaderError(ReaderErrorCode::NetworkFailed,
+                              "PKCE token response did not include accessToken");
+        }
+        return session;
+    } catch (const ReaderError&) {
+        throw;
+    } catch (const Json::exception& exception) {
         throw ReaderError(ReaderErrorCode::NetworkFailed,
-                          "PKCE token response did not include accessToken");
+                          std::string("Invalid PKCE token response: ") +
+                              exception.what());
     }
-    return session;
 }
 
 std::optional<PortableAuthSession> PkceAuthClient::refresh_session(
@@ -315,16 +344,34 @@ std::optional<PortableAuthSession> PkceAuthClient::refresh_session(
     }
     try {
         const Json parsed = Json::parse(resp.body);
+        if (!parsed.is_object()) {
+            return current;
+        }
+        const auto optional_string_or = [](const Json& obj, const char* key,
+                                           const std::string& fallback) {
+            const auto it = obj.find(key);
+            if (it != obj.end() && it->is_string()) {
+                return it->get<std::string>();
+            }
+            return fallback;
+        };
         PortableAuthSession updated = current;
-        updated.accessToken = parsed.value("accessToken", "");
+        updated.accessToken = optional_string_or(parsed, "accessToken", "");
         if (updated.accessToken.empty()) {
             return current;
         }
-        updated.refreshToken = parsed.value("refreshToken", current.refreshToken);
-        const auto expiresIn = parsed.value("expiresIn", std::int64_t{900});
+        updated.refreshToken =
+            optional_string_or(parsed, "refreshToken", current.refreshToken);
+        std::int64_t expiresIn = 900;
+        if (const auto it = parsed.find("expiresIn");
+            it != parsed.end() &&
+            (it->is_number_integer() || it->is_number_unsigned())) {
+            expiresIn = it->get<std::int64_t>();
+        }
         updated.expiresAtEpochSec =
             current_epoch_seconds() + std::max<std::int64_t>(60, expiresIn);
-        updated.deviceId = parsed.value("deviceId", current.deviceId);
+        updated.deviceId =
+            optional_string_or(parsed, "deviceId", current.deviceId);
         return updated;
     } catch (...) {
         return current;

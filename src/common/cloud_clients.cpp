@@ -355,14 +355,27 @@ CloudSpeechResult CloudSpeechClient::synthesize(
             granularity != "NONE") network_error("Unknown speech timing granularity");
         Json marks = Json::array();
         const auto submitted = utf8_to_utf16(text);
+        const auto is_high_surrogate = [](char16_t ch) {
+            return ch >= 0xD800 && ch <= 0xDBFF;
+        };
+        const auto is_low_surrogate = [](char16_t ch) {
+            return ch >= 0xDC00 && ch <= 0xDFFF;
+        };
         for (const auto& mark : root.at("speechMarks")) {
+            if (!mark.is_object() || !mark.contains("type") ||
+                !mark.contains("start") || !mark.contains("end") ||
+                !mark.contains("time")) {
+                network_error("Invalid Platform speech mark");
+            }
             // Interpret offsets as UTF-16, as in the Windows adapter. Check
             // the reported range against the actual text before highlighting.
             const auto start = unsigned_field(mark, "start");
             const auto end = unsigned_field(mark, "end");
             if (end <= start || end > submitted.size())
                 network_error("Invalid Platform speech mark range");
-            if (!mark.contains("value") || !mark.at("value").is_string() ||
+            if (is_low_surrogate(submitted[start]) ||
+                is_high_surrogate(submitted[end - 1]) ||
+                !mark.contains("value") || !mark.at("value").is_string() ||
                 utf16_to_utf8(std::u16string_view(submitted).substr(start, end - start)) !=
                     mark.at("value").get<std::string>()) {
                 // A differing normalization/offset convention must not produce
