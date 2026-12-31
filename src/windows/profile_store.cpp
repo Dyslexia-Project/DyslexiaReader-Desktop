@@ -423,6 +423,10 @@ DesktopUiState JsonReadingProfileStore::load_ui_state() const {
                 it != doc.end() && it->is_boolean()) {
                 state.autoTileSidecar = it->get<bool>();
             }
+            if (const auto it = doc.find("sidecarDockLeft");
+                it != doc.end() && it->is_boolean()) {
+                state.sidecarDockLeft = it->get<bool>();
+            }
             if (const auto it = doc.find("cloudConsentAccepted");
                 it != doc.end() && it->is_boolean()) {
                 state.cloudConsentAccepted = it->get<bool>();
@@ -459,6 +463,7 @@ void JsonReadingProfileStore::save_ui_state(const DesktopUiState& state) const {
         {"compactToolbar", state.compactToolbar},
         {"quickAccessPill", state.quickAccessPill},
         {"autoTileSidecar", state.autoTileSidecar},
+        {"sidecarDockLeft", state.sidecarDockLeft},
         {"cloudConsentAccepted", state.cloudConsentAccepted},
         {"appendNextSnip", state.appendNextSnip},
         {"profileEtag", state.profileEtag},

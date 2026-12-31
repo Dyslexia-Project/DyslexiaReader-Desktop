@@ -3,6 +3,7 @@
 
 #include <shellapi.h>
 #include "dyslexia_reader/windows/in_memory_font_collection.hpp"
+#include "dyslexia_reader/windows/uia_text_provider.hpp"
 #include "theme_palette.hpp"
 
 #include <algorithm>
@@ -261,6 +262,15 @@ Direct2DTextRenderer::Direct2DTextRenderer(IFontLoader& fontLoader,
 }
 
 Direct2DTextRenderer::~Direct2DTextRenderer() {
+    if (uiaProvider_ != nullptr) {
+        // Stop the provider from touching the HWND, let UIA drop its cached
+        // reference, then release our own. UiaReturnRawElementProvider /
+        // UiaDisconnectProvider are no-ops if UIA was never initialized.
+        uiaProvider_.Get()->detach();
+        UiaDisconnectProvider(
+            static_cast<IRawElementProviderSimple*>(uiaProvider_.Get()));
+        uiaProvider_.Reset();
+    }
     textLayout1_.Reset();
     textLayout_.Reset();
     textFormat_.Reset();
@@ -335,7 +345,7 @@ HWND Direct2DTextRenderer::create_reader_window(HINSTANCE instance,
     const int posY = workArea.top + (workH - desiredH) / 2;
 
     hwnd_ = CreateWindowExW(
-        WS_EX_TOPMOST, kWindowClassName, L"Dyslexia Reader",
+        0, kWindowClassName, L"Dyslexia Reader",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, posX, posY,
         desiredW, desiredH, owner, nullptr, instance_, this);
     if (hwnd_ == nullptr) {
@@ -343,9 +353,9 @@ HWND Direct2DTextRenderer::create_reader_window(HINSTANCE instance,
                           "Could not create the reader window");
     }
     DragAcceptFiles(hwnd_, TRUE);
-    if (mode_ == ReaderMode::Focus) {
-        apply_window_mode();
-    }
+    // Apply z-order/style for the active layout up front: only a pinned
+    // floating card or Focus mode is topmost; everything else is normal.
+    apply_window_mode();
     return hwnd_;
 }
 
@@ -588,12 +598,13 @@ void Direct2DTextRenderer::show_shortcut_help_overlay() {
               L"Cele 3 Paradigme Vizuale (Comutare Instantanee):\n"
               L"  \u2022 Alt + 1            1. Fereastr\u0103 Studio Independent\u0103\n"
               L"  \u2022 Alt + 2            2. Card Flotant In-Situ (ancorat l\u00E2ng\u0103 zona scanat\u0103)\n"
-              L"  \u2022 Alt + 3            3. Sidecar Dock 70/30 Split-Screen (f\u0103r\u0103 suprapunere)\n"
+              L"  \u2022 Alt + 3            3. Sidecar Dock 60/40 Split-Screen (f\u0103r\u0103 suprapunere)\n"
               L"  \u2022 F11 / Esc          Mod Focus Ecran Complet / Ie\u0219ire\n"
               L"  \u2022 Ctrl + Shift + T   Comut\u0103 Bara Compact\u0103 vs. Complet\u0103 (Legea lui Hick)\n\n"
               L"Lectur\u0103, Zoom & Dic\u021Bionar pe Tab-uri:\n"
               L"  \u2022 Ctrl + Roti\u021B\u0103 / +/- M\u0103re\u0219te sau mic\u0219oreaz\u0103 instantaneu textul (Ctrl+0 = 20pt)\n"
-              L"  \u2022 Space / Enter      Red\u0103 sau pune pauz\u0103 / Pronun\u021B\u0103 cuv\u00E2ntul selectat\n"
+              L"  \u2022 Space              Red\u0103 sau pune pauz\u0103 pasajul\n"
+              L"  \u2022 Enter / S          Enter: revizuie cuv\u00E2ntul reconstruit \u2022 S / Ctrl+Enter: pronun\u021B\u0103 cuv\u00E2ntul\n"
               L"  \u2022 Click-Dreapta / D  Deschide Dic\u021Bionarul pe Tab-uri (ancorat lateral)\n"
               L"  \u2022 Alt + Sus / Jos    Mut\u0103 rigla de citire (Reading Ruler)"
             : L"Global Capture & Quick Access:\n"
@@ -605,12 +616,13 @@ void Direct2DTextRenderer::show_shortcut_help_overlay() {
               L"3 Ergonomic Window Paradigms (Instant Switch):\n"
               L"  \u2022 Alt + 1            1. Standalone Studio Window\n"
               L"  \u2022 Alt + 2            2. Context-Anchored In-Situ Snippet Card\n"
-              L"  \u2022 Alt + 3            3. Sidecar Reading Dock (70/30 Auto-Tile Split)\n"
+              L"  \u2022 Alt + 3            3. Sidecar Reading Dock (60/40 Auto-Tile Split)\n"
               L"  \u2022 F11 / Esc          Toggle Fullscreen Focus Mode / Exit\n"
               L"  \u2022 Ctrl + Shift + T   Toggle Compact vs. Full Toolbar (Hick's Law)\n\n"
               L"Direct Reading, Zoom & Lexical Tools:\n"
               L"  \u2022 Ctrl + Wheel / +/- Instant live font scaling (Ctrl + 0 resets 20 pt)\n"
-              L"  \u2022 Space / Enter      Play or Pause passage / Pronounce or toggle ML word\n"
+              L"  \u2022 Space              Play or Pause the passage\n"
+              L"  \u2022 Enter / S          Enter: review reconstructed word \u2022 S / Ctrl+Enter: speak word\n"
               L"  \u2022 PgUp / PgDn        Scroll or navigate multi-page documents (Ctrl+PgUp/PgDn)\n"
               L"  \u2022 Right-Click / D    Open Tabbed Dictionary (docked non-occluding)\n"
               L"  \u2022 Alt + Up / Down    Move Reading Ruler line spotlight";
@@ -659,6 +671,39 @@ void Direct2DTextRenderer::set_sidecar_collapsed(bool collapsed) {
         return;
     }
     dockCollapsed_ = collapsed;
+    if (hwnd_ != nullptr && layoutVariant_ == DesktopLayoutVariant::SidecarDock) {
+        apply_window_mode();
+        layout_toolbar_controls();
+        sync_toolbar_controls();
+        resize_viewport();
+        rebuild_text_layout();
+        refresh_aid_visuals();
+        refresh_highlight_visuals();
+        InvalidateRect(hwnd_, nullptr, TRUE);
+        invalidate();
+    }
+}
+
+void Direct2DTextRenderer::set_floating_pinned(bool pinned) {
+    require_ui_thread();
+    if (floatingPinned_ == pinned) {
+        return;
+    }
+    floatingPinned_ = pinned;
+    if (hwnd_ != nullptr &&
+        layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard) {
+        apply_window_mode();
+        sync_toolbar_controls();
+        invalidate();
+    }
+}
+
+void Direct2DTextRenderer::set_sidecar_dock_left(bool dockLeft) {
+    require_ui_thread();
+    if (sidecarDockLeft_ == dockLeft) {
+        return;
+    }
+    sidecarDockLeft_ = dockLeft;
     if (hwnd_ != nullptr && layoutVariant_ == DesktopLayoutVariant::SidecarDock) {
         apply_window_mode();
         layout_toolbar_controls();
@@ -744,10 +789,14 @@ void Direct2DTextRenderer::apply_window_mode() {
 
     if (layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard) {
         try_set_window_corner_preference(hwnd_, 2U);
+        // Only the floating snippet card is allowed to float on top, and only
+        // while pinned. When unpinned it drops to normal z-order so Esc or a
+        // click away dismisses it cleanly.
+        const DWORD exStyle = floatingPinned_ ? WS_EX_TOPMOST : 0;
+        HWND zOrder = floatingPinned_ ? HWND_TOPMOST : HWND_NOTOPMOST;
         SetWindowLongPtrW(hwnd_, GWL_STYLE,
                           static_cast<LONG_PTR>(WS_POPUP | baseFlags));
-        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE,
-                          static_cast<LONG_PTR>(WS_EX_TOPMOST));
+        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, static_cast<LONG_PTR>(exStyle));
         int x = 0;
         int y = 0;
         int w = std::min<int>(workW - 24, static_cast<int>(scale_dip(680, dpiX_)));
@@ -777,39 +826,73 @@ void Direct2DTextRenderer::apply_window_mode() {
                                                scale_dip(64, dpiX_))),
                 static_cast<int>(scale_dip(520, dpiX_)), aW - 24);
             h = std::min<int>(aH - 24, static_cast<int>(scale_dip(430, dpiY_)));
-            // Prefer spawning directly below the captured region if room exists,
-            // otherwise smartly clamp near the captured coordinates inside aWork.
-            if (snippetAnchorRect_.bottom + 10 + h <= aWork.bottom) {
-                y = snippetAnchorRect_.bottom + 10;
-            } else if (snippetAnchorRect_.top - 10 - h >= aWork.top) {
-                y = snippetAnchorRect_.top - 10 - h;
-            } else {
+            // When the snipped region is tall (>55% of the monitor height) it
+            // cannot fit cleanly above or below without covering the source
+            // text. In that case place the card beside the snip (right first,
+            // then left) so the user can still see what they snipped.
+            const int snipH = snippetAnchorRect_.bottom - snippetAnchorRect_.top;
+            const bool tallSnip = snipH > (aH * 55) / 100;
+            const bool fitsBelow = snippetAnchorRect_.bottom + 10 + h <= aWork.bottom;
+            const bool fitsAbove = snippetAnchorRect_.top - 10 - h >= aWork.top;
+            if (tallSnip && !fitsBelow && !fitsAbove) {
+                const int rightGap = aWork.right - snippetAnchorRect_.right;
+                const int leftGap = snippetAnchorRect_.left - aWork.left;
                 y = std::clamp<int>(snippetAnchorRect_.top, aWork.top + 12,
-                                    std::max<int>(aWork.top + 12, aWork.bottom - h - 12));
+                                    std::max<int>(aWork.top + 12,
+                                                  aWork.bottom - h - 12));
+                if (rightGap >= w + 12) {
+                    x = snippetAnchorRect_.right + 10;
+                } else if (leftGap >= w + 12) {
+                    x = snippetAnchorRect_.left - 10 - w;
+                } else {
+                    // Neither side has full room: dock to whichever side has
+                    // more space, clamped inside the work area.
+                    x = (rightGap >= leftGap)
+                            ? std::max<int>(aWork.left + 12,
+                                            aWork.right - w - 12)
+                            : aWork.left + 12;
+                }
+                x = std::clamp<int>(x, aWork.left + 12,
+                                    std::max<int>(aWork.left + 12,
+                                                  aWork.right - w - 12));
+            } else {
+                // Prefer spawning directly below the captured region if room
+                // exists, otherwise above, otherwise clamp near the snip.
+                if (fitsBelow) {
+                    y = snippetAnchorRect_.bottom + 10;
+                } else if (fitsAbove) {
+                    y = snippetAnchorRect_.top - 10 - h;
+                } else {
+                    y = std::clamp<int>(
+                        snippetAnchorRect_.top, aWork.top + 12,
+                        std::max<int>(aWork.top + 12, aWork.bottom - h - 12));
+                }
+                x = std::clamp<int>(
+                    snippetAnchorRect_.left, aWork.left + 12,
+                    std::max<int>(aWork.left + 12, aWork.right - w - 12));
             }
-            x = std::clamp<int>(snippetAnchorRect_.left, aWork.left + 12,
-                                std::max<int>(aWork.left + 12, aWork.right - w - 12));
         } else {
             x = workArea.left + (workW - w) / 2;
             y = workArea.top + (workH - h) / 2;
         }
-        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h,
+        SetWindowPos(hwnd_, zOrder, x, y, w, h,
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
         return;
     }
 
     if (layoutVariant_ == DesktopLayoutVariant::SidecarDock) {
         try_set_window_corner_preference(hwnd_, dockCollapsed_ ? 2U : 1U);
+        // Sidecar is a normal z-order window: it must not cover file choosers,
+        // browsers, or elevated windows, and it must play nicely with Snap.
         SetWindowLongPtrW(hwnd_, GWL_STYLE,
                           static_cast<LONG_PTR>(WS_POPUP | baseFlags));
-        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE,
-                          static_cast<LONG_PTR>(WS_EX_TOPMOST));
+        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, 0);
         if (dockCollapsed_) {
             const int w = static_cast<int>(scale_dip(58, dpiX_));
             const int h = static_cast<int>(scale_dip(286, dpiY_));
-            const int x = workArea.right - w;
+            const int x = sidecarDockLeft_ ? workArea.left : workArea.right - w;
             const int y = workArea.top + (workH - h) / 2;
-            SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h,
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, x, y, w, h,
                          SWP_FRAMECHANGED | SWP_NOACTIVATE);
             if (onSidecarBoundsChanged_) {
                 onSidecarBoundsChanged_(RECT{0, 0, 0, 0});
@@ -825,9 +908,9 @@ void Direct2DTextRenderer::apply_window_mode() {
                     : default40W;
             const int w = std::clamp<int>(desiredW, minDockW, maxDockW);
             const int h = workH;
-            const int x = workArea.right - w;
+            const int x = sidecarDockLeft_ ? workArea.left : workArea.right - w;
             const int y = workArea.top;
-            SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h,
+            SetWindowPos(hwnd_, HWND_NOTOPMOST, x, y, w, h,
                          SWP_FRAMECHANGED | SWP_NOACTIVATE);
             if (onSidecarBoundsChanged_) {
                 const RECT dockRc{x, y, x + w, y + h};
@@ -841,10 +924,11 @@ void Direct2DTextRenderer::apply_window_mode() {
     SetWindowLongPtrW(
         hwnd_, GWL_STYLE,
         static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW | baseFlags));
-    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE,
-                      static_cast<LONG_PTR>(WS_EX_TOPMOST));
+    // Standalone full reader is a normal z-order window so it does not block
+    // other apps or Alt-Tab.
+    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, 0);
     if (hasFloatingBounds_) {
-        SetWindowPos(hwnd_, HWND_TOPMOST, floatingBounds_.left,
+        SetWindowPos(hwnd_, HWND_NOTOPMOST, floatingBounds_.left,
                      floatingBounds_.top,
                      floatingBounds_.right - floatingBounds_.left,
                      floatingBounds_.bottom - floatingBounds_.top,
@@ -856,7 +940,7 @@ void Direct2DTextRenderer::apply_window_mode() {
                                         std::min(workH, 400), workH - 32);
         const int posX = workArea.left + (workW - desiredW) / 2;
         const int posY = workArea.top + (workH - desiredH) / 2;
-        SetWindowPos(hwnd_, HWND_TOPMOST, posX, posY, desiredW, desiredH,
+        SetWindowPos(hwnd_, HWND_NOTOPMOST, posX, posY, desiredW, desiredH,
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
     }
 }
@@ -886,10 +970,21 @@ void Direct2DTextRenderer::set_document(const ReadingDocument& document) {
     rulerAnchorOffset_.reset();
     selectedWordIndex_.reset();
     cursorTargetCenterX_ = -1.0F;
+    // A new document is a real content change: clear any lingering advisory
+    // status notice (e.g. a prior OCR error) so it does not stick to the page.
+    statusOverrideLabel_.clear();
     rebuild_text_layout();
     sync_toolbar_controls();
     refresh_aid_visuals();
     invalidate();
+}
+
+void Direct2DTextRenderer::set_status_message(const std::wstring& message) {
+    require_ui_thread();
+    // Status notices are advisory only: they must not disturb the reading
+    // document, scroll position, selection, or reconstruction decisions.
+    statusOverrideLabel_ = message;
+    sync_toolbar_controls();
 }
 
 void Direct2DTextRenderer::rebuild_ui_font() {
@@ -1358,6 +1453,7 @@ void Direct2DTextRenderer::draw_toolbar_button(
         (id == kSpeechPlayControlId && speechState_ == PlaybackState::Playing) ||
         (id == kCompactToggleControlId && compactToolbar_) ||
         (id == kLanguageControlId && language_ != ReaderLanguage::English) ||
+        (id == kPinControlId && floatingPinned_) ||
         isSidecarActiveTab;
     const bool isPrimary = (id == kCaptureControlId) || isActiveToggle;
     const bool isInsight = (id == kDefineWordControlId ||
@@ -1367,6 +1463,7 @@ void Direct2DTextRenderer::draw_toolbar_button(
                             id == kLanguageControlId ||
                             id == kCompactToggleControlId ||
                             id == kHelpControlId ||
+                            id == kPinControlId ||
                             id == kDockCollapseControlId);
 
     COLORREF fillCol = bgCol;
@@ -1402,9 +1499,9 @@ void Direct2DTextRenderer::draw_toolbar_button(
 
     COLORREF backingCol = surfaceCol;
     if (layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard) {
-        backingCol = profile_.theme == ThemeId::DarkHighContrast
-                         ? RGB(26, 30, 42)
-                         : RGB(255, 255, 255);
+        // Use the theme surface token instead of stark #FFFFFF glare so the
+        // floating card matches warm-cream / sepia / dark-high-contrast.
+        backingCol = surfaceCol;
     }
     HBRUSH surfaceBrush = CreateSolidBrush(backingCol);
     if (surfaceBrush != nullptr) {
@@ -1465,16 +1562,16 @@ void Direct2DTextRenderer::paint_toolbar(HDC hdc,
     const COLORREF focusCol = colorref_from_hex(tokens.focus);
 
     if (layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard) {
-        const bool isDark = profile_.theme == ThemeId::DarkHighContrast;
-        HBRUSH frameBrush = CreateSolidBrush(
-            isDark ? RGB(12, 15, 22) : RGB(218, 212, 198));
+        // Frame uses the theme background token; the pill bar uses the surface
+        // token so there is no stark #FFFFFF glare in any theme.
+        HBRUSH frameBrush = CreateSolidBrush(bgCol);
         if (frameBrush != nullptr) {
             FillRect(hdc, &dirtyRect, frameBrush);
             DeleteObject(frameBrush);
         }
 
         // 1. Top Floating Accessibility Pill Bar
-        const COLORREF pillFill = isDark ? RGB(26, 30, 42) : RGB(255, 255, 255);
+        const COLORREF pillFill = surfaceCol;
         HBRUSH pillBrush = CreateSolidBrush(pillFill);
         HPEN pillPen = CreatePen(PS_SOLID, 1, borderCol);
         HGDIOBJ oldB = pillBrush != nullptr ? SelectObject(hdc, pillBrush) : nullptr;
@@ -1484,7 +1581,7 @@ void Direct2DTextRenderer::paint_toolbar(HDC hdc,
                   static_cast<int>(scale_dip(10, dpiX_)),
                   static_cast<int>(scale_dip(6, dpiY_)),
                   client.right - static_cast<int>(scale_dip(10, dpiX_)),
-                  static_cast<int>(scale_dip(46, dpiY_)),
+                  static_cast<int>(scale_dip(54, dpiY_)),
                   pillRadius, pillRadius);
         if (oldP != nullptr) SelectObject(hdc, oldP);
         if (oldB != nullptr) SelectObject(hdc, oldB);
@@ -1499,7 +1596,7 @@ void Direct2DTextRenderer::paint_toolbar(HDC hdc,
         const int cardRadius = static_cast<int>(scale_dip(16, dpiY_));
         RoundRect(hdc,
                   static_cast<int>(scale_dip(6, dpiX_)),
-                  static_cast<int>(scale_dip(50, dpiY_)),
+                  static_cast<int>(scale_dip(58, dpiY_)),
                   client.right - static_cast<int>(scale_dip(6, dpiX_)),
                   client.bottom - static_cast<int>(scale_dip(6, dpiY_)),
                   cardRadius, cardRadius);
@@ -1715,8 +1812,12 @@ bool Direct2DTextRenderer::handle_navigation_key(WPARAM key) {
             clear_word_cursor();
             return true;
         }
-        if (layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard &&
-            hideOnClose_) {
+        if (layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard) {
+            // Esc dismisses the snippet card. Drop the always-on-top pin first
+            // so it never lingers above other windows while hidden.
+            if (floatingPinned_) {
+                set_floating_pinned(false);
+            }
             show(SW_HIDE);
             return true;
         }
@@ -1767,9 +1868,24 @@ bool Direct2DTextRenderer::handle_navigation_key(WPARAM key) {
         return true;
     case VK_RETURN:
         if (selectedWordIndex_.has_value()) {
+            // Ctrl+Enter speaks the selected word; plain Enter reviews/toggles
+            // a reconstructed span (and falls back to speaking only when the
+            // selection is not a reconstructed word).
+            if (ctrlDown) {
+                speak_selected_word();
+                return true;
+            }
             if (toggle_reconstructed_word_at_selection()) {
                 return true;
             }
+            speak_selected_word();
+            return true;
+        }
+        return false;
+    case 'S':
+        // Speak the selected word (distinct from Enter, which reviews a
+        // reconstructed span). Ctrl+S is reserved and ignored here.
+        if (!ctrlDown && selectedWordIndex_.has_value()) {
             speak_selected_word();
             return true;
         }
@@ -1807,6 +1923,33 @@ LRESULT Direct2DTextRenderer::handle_canvas_message(UINT message, WPARAM wParam,
     }
     case WM_ERASEBKGND:
         return 1;
+    case WM_GETOBJECT: {
+        // Expose the Direct2D text canvas to UI Automation (NVDA / Narrator).
+        // Only respond to the UIA client object id; defer everything else.
+        if (static_cast<DWORD>(lParam) == static_cast<DWORD>(UiaRootObjectId)) {
+            if (uiaProvider_ == nullptr && canvasHwnd_ != nullptr) {
+                auto accessor = [this]() -> std::wstring {
+                    // document_.text is UTF-16 code units (std::u16string);
+                    // reinterpret as wchar_t for the UIA BSTR surface.
+                    static_assert(sizeof(char16_t) == sizeof(wchar_t),
+                                  "UIA text requires 16-bit wchar_t");
+                    const auto& text = document_.text;
+                    return std::wstring(
+                        reinterpret_cast<const wchar_t*>(text.data()),
+                        text.size());
+                };
+                uiaProvider_.Attach(new (std::nothrow) UiaTextProvider(
+                    canvasHwnd_, std::move(accessor)));
+            }
+            if (uiaProvider_ != nullptr) {
+                return UiaReturnRawElementProvider(
+                    canvasHwnd_, wParam, lParam,
+                    static_cast<IRawElementProviderSimple*>(
+                        uiaProvider_.Get()));
+            }
+        }
+        return DefWindowProcW(canvasHwnd_, message, wParam, lParam);
+    }
     case WM_SIZE:
         if (renderTarget_ != nullptr) {
             const UINT width = LOWORD(lParam);
@@ -1943,6 +2086,12 @@ LRESULT Direct2DTextRenderer::handle_canvas_message(UINT message, WPARAM wParam,
         }
         break;
     case WM_NCDESTROY:
+        if (uiaProvider_ != nullptr) {
+            uiaProvider_.Get()->detach();
+            UiaDisconnectProvider(
+                static_cast<IRawElementProviderSimple*>(uiaProvider_.Get()));
+            uiaProvider_.Reset();
+        }
         discard_device_resources();
         return DefWindowProcW(canvasHwnd_, message, wParam, lParam);
     default:
@@ -1990,8 +2139,8 @@ LRESULT Direct2DTextRenderer::handle_message(UINT message, WPARAM wParam,
             try {
                 speechEngine_->stop();
             } catch (const ReaderError& error) {
-                MessageBoxA(hwnd_, error.what(), "Speech playback",
-                            MB_OK | MB_ICONWARNING);
+                set_status_message(L"Speech playback: " +
+                                   wide_from_utf8(error.what()));
             }
         }
         {
@@ -2253,22 +2402,22 @@ void Direct2DTextRenderer::create_toolbar_controls() {
         create(L"BUTTON", L"Platform", BS_OWNERDRAW | WS_TABSTOP,
                kPlatformControlId);
     layoutButton_ =
-        create(L"BUTTON", L"Layout v", BS_OWNERDRAW | WS_TABSTOP,
+        create(L"BUTTON", L"Mode", BS_OWNERDRAW | WS_TABSTOP,
                kLayoutControlId);
     focusModeButton_ =
         create(L"BUTTON", L"Focus Mode", BS_OWNERDRAW | WS_TABSTOP,
                kFocusModeControlId);
     catAudioButton_ =
-        create(L"BUTTON", L"Audio v", BS_OWNERDRAW | WS_TABSTOP,
+        create(L"BUTTON", L"Voice", BS_OWNERDRAW | WS_TABSTOP,
                kCatAudioControlId);
     catTextButton_ =
-        create(L"BUTTON", L"At Text v", BS_OWNERDRAW | WS_TABSTOP,
+        create(L"BUTTON", L"Look", BS_OWNERDRAW | WS_TABSTOP,
                kCatTextControlId);
     catAidsButton_ =
-        create(L"BUTTON", L"Aids v", BS_OWNERDRAW | WS_TABSTOP,
+        create(L"BUTTON", L"Aids", BS_OWNERDRAW | WS_TABSTOP,
                kCatAidsControlId);
     catToolsButton_ =
-        create(L"BUTTON", L"Tools v", BS_OWNERDRAW | WS_TABSTOP,
+        create(L"BUTTON", L"Tools", BS_OWNERDRAW | WS_TABSTOP,
                kCatToolsControlId);
     closeVariantButton_ =
         create(L"BUTTON", L"X", BS_OWNERDRAW | WS_TABSTOP,
@@ -2285,6 +2434,9 @@ void Direct2DTextRenderer::create_toolbar_controls() {
     helpButton_ =
         create(L"BUTTON", L"?", BS_OWNERDRAW | WS_TABSTOP,
                kHelpControlId);
+    pinButton_ =
+        create(L"BUTTON", L"Pin", BS_OWNERDRAW | WS_TABSTOP,
+               kPinControlId);
 
     fontFamilyLabel_ = create(L"STATIC", L"Font:", SS_LEFT | SS_CENTERIMAGE, 0);
     fontFamilyCombo_ =
@@ -2399,8 +2551,8 @@ void Direct2DTextRenderer::initialize_speech_controls() {
     try {
         speechVoices_ = speechEngine_->voices();
     } catch (const ReaderError& error) {
-        MessageBoxA(hwnd_, error.what(), "Speech unavailable",
-                    MB_OK | MB_ICONWARNING);
+        set_status_message(L"Speech unavailable: " +
+                           wide_from_utf8(error.what()));
         return;
     }
     try {
@@ -2451,7 +2603,7 @@ void Direct2DTextRenderer::layout_toolbar_controls() {
         captureButton_, clipboardButton_, platformButton_, layoutButton_,
         focusModeButton_, catAudioButton_, catTextButton_, catAidsButton_,
         catToolsButton_, closeVariantButton_, dockCollapseButton_,
-        languageButton_, compactToggleButton_, helpButton_,
+        languageButton_, compactToggleButton_, helpButton_, pinButton_,
         fontFamilyLabel_, fontFamilyCombo_, decreaseFontButton_, fontSizeLabel_,
         increaseFontButton_, themeLabel_, themeCombo_, letterSpacingLabel_,
         letterSpacingTrackbar_, lineHeightLabel_, lineHeightTrackbar_,
@@ -2473,7 +2625,8 @@ void Direct2DTextRenderer::layout_toolbar_controls() {
         for (HWND ctrl : allControls) {
             if (ctrl == catAudioButton_ || ctrl == catTextButton_ ||
                 ctrl == catAidsButton_ || ctrl == catToolsButton_ ||
-                ctrl == closeVariantButton_ || ctrl == dockCollapseButton_) {
+                ctrl == closeVariantButton_ || ctrl == dockCollapseButton_ ||
+                ctrl == pinButton_) {
                 if (ctrl != nullptr) {
                     ShowWindow(ctrl, SW_HIDE);
                 }
@@ -2510,16 +2663,21 @@ void Direct2DTextRenderer::layout_toolbar_controls() {
     };
 
     if (layoutVariant_ == DesktopLayoutVariant::FloatingSnippetCard) {
-        move(speechPlayButton_, 18, 12, 58, 28);
-        move(catAudioButton_, 80, 12, 68, 28);
-        move(catTextButton_, 152, 12, 74, 28);
-        move(catAidsButton_, 230, 12, 64, 28);
-        move(catToolsButton_, 298, 12, 66, 28);
-        move(languageButton_, 368, 12, 54, 28);
-        const float rightCloseX = std::max(516.0F, actualWidthDip - 46.0F);
-        const float rightLayoutX = std::max(426.0F, rightCloseX - 88.0F);
-        move(layoutButton_, rightLayoutX, 12, 84, 28);
-        move(closeVariantButton_, rightCloseX, 12, 30, 28);
+        // Larger hit targets (38 DIP) and clear labels for dyslexia ergonomics.
+        constexpr float kBtnY = 10.0F;
+        constexpr float kBtnH = 38.0F;
+        move(speechPlayButton_, 18, kBtnY, 60, kBtnH);
+        move(catAudioButton_, 84, kBtnY, 62, kBtnH);
+        move(catTextButton_, 152, kBtnY, 62, kBtnH);
+        move(catAidsButton_, 220, kBtnY, 58, kBtnH);
+        move(catToolsButton_, 284, kBtnY, 62, kBtnH);
+        move(languageButton_, 352, kBtnY, 56, kBtnH);
+        const float rightCloseX = std::max(540.0F, actualWidthDip - 48.0F);
+        const float rightPinX = std::max(482.0F, rightCloseX - 56.0F);
+        const float rightLayoutX = std::max(414.0F, rightPinX - 70.0F);
+        move(layoutButton_, rightLayoutX, kBtnY, 66, kBtnH);
+        move(pinButton_, rightPinX, kBtnY, 50, kBtnH);
+        move(closeVariantButton_, rightCloseX, kBtnY, 38, kBtnH);
 
         if (deferPos != nullptr) {
             EndDeferWindowPos(deferPos);
@@ -2805,34 +2963,23 @@ void Direct2DTextRenderer::sync_toolbar_controls() {
             catTextButton_,
             (layoutVariant_ == DesktopLayoutVariant::SidecarDock && dockCollapsed_)
                 ? L"Aa"
-                : L"At Text v");
+                : L"Look");
     }
     if (catAidsButton_ != nullptr) {
-        SetWindowTextW(
-            catAidsButton_,
-            (layoutVariant_ == DesktopLayoutVariant::SidecarDock && dockCollapsed_)
-                ? L"Aids"
-                : L"Aids v");
+        SetWindowTextW(catAidsButton_, L"Aids");
     }
     if (catAudioButton_ != nullptr) {
         SetWindowTextW(
             catAudioButton_,
             (layoutVariant_ == DesktopLayoutVariant::SidecarDock && dockCollapsed_)
                 ? L"TTS"
-                : (layoutVariant_ == DesktopLayoutVariant::SidecarDock
-                       ? L"Voice v"
-                       : L"Audio v"));
+                : L"Voice");
     }
     if (catToolsButton_ != nullptr) {
-        SetWindowTextW(catToolsButton_, L"Tools v");
+        SetWindowTextW(catToolsButton_, L"Tools");
     }
     if (layoutButton_ != nullptr) {
-        SetWindowTextW(
-            layoutButton_,
-            (layoutVariant_ == DesktopLayoutVariant::SidecarDock && dockCollapsed_)
-                ? L"Mode"
-                : (language_ == ReaderLanguage::Romanian ? L"Format v"
-                                                         : L"Layout v"));
+        SetWindowTextW(layoutButton_, L"Mode");
     }
     if (languageButton_ != nullptr) {
         const wchar_t* langLabel =
@@ -2851,6 +2998,10 @@ void Direct2DTextRenderer::sync_toolbar_controls() {
     if (helpButton_ != nullptr) {
         SetWindowTextW(helpButton_, L"?");
         EnableWindow(helpButton_, TRUE);
+    }
+    if (pinButton_ != nullptr) {
+        SetWindowTextW(pinButton_, floatingPinned_ ? L"Pinned" : L"Pin");
+        EnableWindow(pinButton_, TRUE);
     }
     if (shortcutHintLabel_ != nullptr) {
         SetWindowTextW(
@@ -3036,10 +3187,15 @@ bool Direct2DTextRenderer::toggle_reconstructed_word_at_selection() {
 
         const std::wstring lit(span.literalText.begin(), span.literalText.end());
         const std::wstring rec(span.reconstructedText.begin(), span.reconstructedText.end());
-        statusOverrideLabel_ = nextShowLiteral
-            ? (L"Showing literal handwriting: '" + lit + L"' (Enter to restore '" + rec + L"')")
-            : (L"Showing reconstructed word: '" + rec + L"' (literal: '" + lit + L"')");
         set_document(updated);
+        // Set the toggle notice AFTER set_document (which clears the status
+        // strip on a content change) so this message survives on screen.
+        set_status_message(
+            nextShowLiteral
+                ? (L"Showing literal handwriting: '" + lit +
+                   L"' (Enter to restore '" + rec + L"')")
+                : (L"Showing reconstructed word: '" + rec + L"' (literal: '" +
+                   lit + L"')"));
         return true;
     }
     return false;
@@ -3322,7 +3478,7 @@ void Direct2DTextRenderer::show_audio_category_menu(HWND anchorButton) {
         *selectedWordIndex_ < document_.words.size();
     AppendMenuW(menu,
                 MF_STRING | (speechAvailable_ && hasWord ? MF_ENABLED : MF_GRAYED),
-                kCmdSpeakWord, L"Speak Selected Word\tEnter");
+                kCmdSpeakWord, L"Speak Selected Word\tS or Ctrl+Enter");
     AppendMenuW(menu,
                 MF_STRING | (speechAvailable_ ? MF_ENABLED : MF_GRAYED),
                 kCmdStop, L"Stop Playback");
@@ -3469,6 +3625,23 @@ void Direct2DTextRenderer::show_text_category_menu(HWND anchorButton) {
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(letterMenu),
                 L"Letter Spacing");
 
+    HMENU wordMenu = CreatePopupMenu();
+    constexpr FloatPreset kWordPresets[] = {
+        {0.00F, L"0.00 em (Normal)"},
+        {0.10F, L"0.10 em (Relaxed)"},
+        {0.16F, L"0.16 em (Comfortable)"},
+        {0.24F, L"0.24 em (Wide)"},
+        {0.35F, L"0.35 em (Extra Wide)"},
+        {0.50F, L"0.50 em (Maximum)"}};
+    for (std::size_t i = 0; i < std::size(kWordPresets); ++i) {
+        const bool chk =
+            std::abs(profile_.wordSpacingEm - kWordPresets[i].val) < 0.03F;
+        AppendMenuW(wordMenu, MF_STRING | (chk ? MF_CHECKED : 0),
+                    9820 + static_cast<UINT>(i), kWordPresets[i].label);
+    }
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(wordMenu),
+                L"Word Spacing");
+
     HMENU lineMenu = CreatePopupMenu();
     constexpr FloatPreset kLinePresets[] = {
         {1.2F, L"1.2x (Compact)"},
@@ -3527,6 +3700,8 @@ void Direct2DTextRenderer::show_text_category_menu(HWND anchorButton) {
         updated.fontSizePt = static_cast<float>(kSizes[chosen - 9720]);
     } else if (chosen >= 9740 && chosen < 9740 + std::size(kLetterPresets)) {
         updated.letterSpacingEm = kLetterPresets[chosen - 9740].val;
+    } else if (chosen >= 9820 && chosen < 9820 + std::size(kWordPresets)) {
+        updated.wordSpacingEm = kWordPresets[chosen - 9820].val;
     } else if (chosen >= 9760 && chosen < 9760 + std::size(kLinePresets)) {
         updated.lineHeight = kLinePresets[chosen - 9760].val;
     } else if (chosen >= 9780 && chosen < 9780 + std::size(kWidths)) {
@@ -3875,6 +4050,11 @@ void Direct2DTextRenderer::handle_command(int controlId,
             show_shortcut_help_overlay();
         }
         return;
+    case kPinControlId:
+        if (notificationCode == BN_CLICKED) {
+            toggle_floating_pinned();
+        }
+        return;
     case kDefineWordControlId:
         if (notificationCode == BN_CLICKED && onDefineWordRequested_) {
             onDefineWordRequested_();
@@ -3914,8 +4094,8 @@ void Direct2DTextRenderer::handle_horizontal_scroll(HWND control) {
             try {
                 speechEngine_->set_rate(speechRate_);
             } catch (const ReaderError& error) {
-                MessageBoxA(hwnd_, error.what(), "Speech speed",
-                            MB_OK | MB_ICONWARNING);
+                set_status_message(L"Speech speed: " +
+                                   wide_from_utf8(error.what()));
             }
         }
         sync_toolbar_controls();
@@ -4008,9 +4188,7 @@ void Direct2DTextRenderer::start_speech_request(
         speechState_ = PlaybackState::Failed;
         highlights_ = {};
         refresh_highlight_visuals();
-        sync_toolbar_controls();
-        MessageBoxA(hwnd_, error.what(), "Speech playback",
-                    MB_OK | MB_ICONWARNING);
+        set_status_message(L"Speech playback: " + wide_from_utf8(error.what()));
     }
 }
 
@@ -4164,9 +4342,7 @@ void Direct2DTextRenderer::handle_speech_command(int controlId) {
         speechState_ = PlaybackState::Failed;
         highlights_ = {};
         refresh_highlight_visuals();
-        sync_toolbar_controls();
-        MessageBoxA(hwnd_, error.what(), "Speech playback",
-                    MB_OK | MB_ICONWARNING);
+        set_status_message(L"Speech playback: " + wide_from_utf8(error.what()));
     }
 }
 
@@ -4224,10 +4400,11 @@ void Direct2DTextRenderer::handle_speech_event(const SpeechEvent& event) {
         speechState_ = PlaybackState::Failed;
         highlights_ = {};
         playbackVoiceLabel_.clear();
-        MessageBoxA(hwnd_,
-                    event.message.empty() ? "Windows speech playback failed"
-                                          : event.message.c_str(),
-                    "Speech playback", MB_OK | MB_ICONERROR);
+        statusOverrideLabel_ =
+            L"Speech playback: " +
+            (event.message.empty()
+                 ? std::wstring(L"Windows speech playback failed")
+                 : wide_from_utf8(event.message));
         break;
     }
     refresh_highlight_visuals();
@@ -4725,8 +4902,12 @@ void Direct2DTextRenderer::rebuild_text_layout() {
     textFormat_.Reset();
 
     const float fontSize = dip_from_points(profile_.fontSizePt);
-    const wchar_t* dwriteLocale =
-        language_ == ReaderLanguage::Romanian ? L"ro-RO" : L"en-US";
+    const bool romanianLocale =
+        language_ == ReaderLanguage::Romanian ||
+        language_ == ReaderLanguage::BilingualEnRo;
+    // ro-RO drives OpenType `locl` so comma-below s/t (ș/ț) render instead of
+    // the cedilla forms many fonts default to under generic locales.
+    const wchar_t* dwriteLocale = romanianLocale ? L"ro-RO" : L"en-US";
     check_hresult(dwriteFactory_->CreateTextFormat(
                       font_family_label(profile_.fontFamily),
                       fontCollection_->get(),
@@ -4760,15 +4941,56 @@ void Direct2DTextRenderer::rebuild_text_layout() {
                       textFormat_.Get(), width, layoutHeight,
                       textLayout_.GetAddressOf()),
                   "IDWriteFactory::CreateTextLayout");
-    check_hresult(textLayout_.As(&textLayout1_),
-                  "QueryInterface(IDWriteTextLayout1)");
-    if (!document_.text.empty() && profile_.letterSpacingEm > 0) {
+    // IDWriteTextLayout1 (Windows 7 Platform Update and later) unlocks per-run
+    // character/word spacing. Query it without failing hard: if it is somehow
+    // unavailable we simply skip the spacing aids rather than refuse to render.
+    const HRESULT layout1Hr = textLayout_.As(&textLayout1_);
+    const bool hasTextLayout1 = SUCCEEDED(layout1Hr) && textLayout1_ != nullptr;
+    if (hasTextLayout1 && !document_.text.empty() &&
+        profile_.letterSpacingEm > 0) {
         const float spacing = fontSize * profile_.letterSpacingEm;
         check_hresult(textLayout1_->SetCharacterSpacing(
                           spacing, 0, 0,
                           DWRITE_TEXT_RANGE{
                               0, static_cast<UINT32>(document_.text.size())}),
                       "IDWriteTextLayout1::SetCharacterSpacing");
+    }
+    // Word spacing: widen each whitespace run by wordSpacingEm * fontSize. This
+    // is one of the strongest crowding aids (Zorzi et al., 2012). We fold any
+    // active letter spacing into the leading value so both compose cleanly on
+    // whitespace glyphs, and leave non-whitespace characters untouched.
+    if (hasTextLayout1 && !document_.text.empty() &&
+        profile_.wordSpacingEm > 0.0F) {
+        const float letterSpacing =
+            profile_.letterSpacingEm > 0 ? fontSize * profile_.letterSpacingEm
+                                         : 0.0F;
+        const float wordSpacing = fontSize * profile_.wordSpacingEm;
+        const auto is_layout_whitespace = [](char16_t unit) -> bool {
+            // Restrict to single-code-unit spacing characters so surrogate
+            // pairs and combining marks are never mis-split.
+            return unit == u' ' || unit == u'\t' || unit == u'\u00A0' ||
+                   unit == u'\u2002' || unit == u'\u2003' || unit == u'\u2009';
+        };
+        const auto& text = document_.text;
+        const auto length = static_cast<UINT32>(text.size());
+        UINT32 index = 0;
+        while (index < length) {
+            if (!is_layout_whitespace(text[index])) {
+                ++index;
+                continue;
+            }
+            const UINT32 runStart = index;
+            while (index < length && is_layout_whitespace(text[index])) {
+                ++index;
+            }
+            // Apply trailing spacing to the whole whitespace run so one gap is
+            // widened once regardless of how many space units it contains.
+            check_hresult(
+                textLayout1_->SetCharacterSpacing(
+                    letterSpacing, letterSpacing + wordSpacing, 0.0F,
+                    DWRITE_TEXT_RANGE{runStart, index - runStart}),
+                "IDWriteTextLayout1::SetCharacterSpacing (word spacing)");
+        }
     }
     viewport_.scrollY = std::clamp(viewport_.scrollY, 0.0F, max_scroll_y());
     sync_scrollbar();
@@ -4892,19 +5114,35 @@ void Direct2DTextRenderer::paint() {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
             // Draw subtle underlines under ML-reconstructed handwriting tokens (#65)
             if (!document_.reconstructedWords.empty() && rulerBrush_ != nullptr) {
-                rulerBrush_->SetColor(D2D1::ColorF(0x0E9F6E, 0.85F));
-                rulerBrush_->SetOpacity(0.85F);
+                // Dotted underline in the theme focus token. The dotted dash
+                // style keeps the cue legible for color-blind users (not green
+                // alone) and sits at the line-box bottom so it never slices
+                // through descenders of the reconstructed word.
+                if (dottedStrokeStyle_ == nullptr && d2dFactory_ != nullptr) {
+                    const D2D1_STROKE_STYLE_PROPERTIES dotProps =
+                        D2D1::StrokeStyleProperties(
+                            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                            D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND, 10.0F,
+                            D2D1_DASH_STYLE_DOT, 0.0F);
+                    d2dFactory_->CreateStrokeStyle(
+                        dotProps, nullptr, 0,
+                        dottedStrokeStyle_.GetAddressOf());
+                }
+                const auto& reconTokens = theme_tokens(profile_.theme);
+                rulerBrush_->SetColor(color_from_hex(reconTokens.focus));
+                rulerBrush_->SetOpacity(0.9F);
                 for (const auto& span : document_.reconstructedWords) {
                     if (span.correctionKind == WordCorrectionKind::None) {
                         continue;
                     }
                     const auto rects = text_range_bounds(span.text);
                     for (const auto& r : rects) {
-                        const float y = r.y + r.height - 1.5F;
+                        const float y = r.y + r.height + 0.5F;
                         renderTarget_->DrawLine(
                             D2D1::Point2F(r.x, y),
                             D2D1::Point2F(r.x + r.width, y),
-                            rulerBrush_.Get(), 1.75F);
+                            rulerBrush_.Get(), 2.0F,
+                            dottedStrokeStyle_.Get());
                     }
                 }
                 rulerBrush_->SetOpacity(1.0F);

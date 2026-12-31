@@ -18,6 +18,7 @@
 namespace dyslexia_reader::windows {
 
 class InMemoryFontCollection;
+class UiaTextProvider;
 
 enum class SidecarCategory {
     None = 0,
@@ -49,6 +50,18 @@ public:
     void set_sidecar_collapsed(bool collapsed);
     [[nodiscard]] bool is_sidecar_collapsed() const noexcept {
         return dockCollapsed_;
+    }
+    // Floating card pin: when false the snippet card drops to normal z-order so
+    // Esc / click-away dismiss it cleanly. Only affects FloatingSnippetCard.
+    void set_floating_pinned(bool pinned);
+    [[nodiscard]] bool is_floating_pinned() const noexcept {
+        return floatingPinned_;
+    }
+    void toggle_floating_pinned() { set_floating_pinned(!floatingPinned_); }
+    // Sidecar dock side for dual-monitor setups (default: right edge).
+    void set_sidecar_dock_left(bool dockLeft);
+    [[nodiscard]] bool is_sidecar_dock_left() const noexcept {
+        return sidecarDockLeft_;
     }
     void set_sidecar_category(SidecarCategory category);
     [[nodiscard]] SidecarCategory sidecar_category() const noexcept {
@@ -178,6 +191,13 @@ public:
     bool toggle_reconstructed_word_at_selection();
 
     void set_document(const ReadingDocument& document) override;
+    // Non-destructive status strip used for in-flight import progress and
+    // errors. It never touches document_, the scroll anchor, selection, or
+    // reconstruction decisions. Pass an empty string to clear the notice.
+    void set_status_message(const std::wstring& message);
+    [[nodiscard]] const std::wstring& status_message() const noexcept {
+        return statusOverrideLabel_;
+    }
     [[nodiscard]] const ReadingProfile& profile() const noexcept {
         return profile_;
     }
@@ -293,6 +313,7 @@ private:
     static constexpr int kLanguageControlId = 1029;
     static constexpr int kCompactToggleControlId = 1030;
     static constexpr int kHelpControlId = 1031;
+    static constexpr int kPinControlId = 1032;
     static constexpr float kCompactToolbarHeightDip = 54;
     static constexpr UINT kSpeechEventMessage = WM_APP + 0x31;
 
@@ -317,12 +338,16 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwriteFactory_;
     std::unique_ptr<InMemoryFontCollection> fontCollection_;
+    Microsoft::WRL::ComPtr<UiaTextProvider> uiaProvider_;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> renderTarget_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> textBrush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> rulerBrush_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> textFormat_;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> textLayout_;
     Microsoft::WRL::ComPtr<IDWriteTextLayout1> textLayout1_;
+    // Dotted underline for reconstructed words (theme border/focus token),
+    // so the cue does not rely on green color alone or slice descenders.
+    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dottedStrokeStyle_;
 
     ReadingDocument document_;
     ReadingProfile profile_;
@@ -384,6 +409,7 @@ private:
     HWND languageButton_ = nullptr;
     HWND compactToggleButton_ = nullptr;
     HWND helpButton_ = nullptr;
+    HWND pinButton_ = nullptr;
     HWND lineWidthTrackbar_ = nullptr;
     HWND lineWidthLabel_ = nullptr;
     HWND shortcutHintLabel_ = nullptr;
@@ -423,6 +449,11 @@ private:
     bool isMinimized_ = false;
     bool hasSnippetAnchor_ = false;
     RECT snippetAnchorRect_{};
+    // Only FloatingSnippetCard floats on top, and only while pinned. Standalone
+    // and Sidecar are normal z-order windows so they never block choosers,
+    // browsers, or Alt-Tab. sidecarDockLeft_ flips the dock to the left edge.
+    bool floatingPinned_ = true;
+    bool sidecarDockLeft_ = false;
     std::function<void(ReaderLanguage)> onLanguageChanged_;
     std::function<void(bool)> onCompactToolbarChanged_;
     std::function<void(bool)> onVisibilityChanged_;

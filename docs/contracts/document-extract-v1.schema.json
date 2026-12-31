@@ -44,6 +44,7 @@
         "tesseract-printed",
         "trocr-onnx",
         "crnn-bilstm-ctc",
+        "ppocrv6-onnx",
         "mock-fallback"
       ],
       "description": "Pipeline engine that produced the extracted text."
@@ -108,6 +109,10 @@
         },
         "text": {
           "type": "string"
+        },
+        "rawText": {
+          "type": "string",
+          "description": "Optional literal page text prior to dyslexia-aware post-correction."
         },
         "confidence": {
           "type": "number",

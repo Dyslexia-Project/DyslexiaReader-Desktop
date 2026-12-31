@@ -529,6 +529,7 @@ if(WIN32)
 
     add_library(dyslexia_reader_windows
         src/windows/direct2d_text_renderer.cpp
+        src/windows/uia_text_provider.cpp
         src/windows/font_resource_loader.cpp
         src/windows/in_memory_font_collection.cpp
         src/windows/reading_aids.cpp
@@ -549,7 +550,7 @@ if(WIN32)
         src/windows/tray_shell.cpp
     )
     target_link_libraries(dyslexia_reader_windows
-        PUBLIC dyslexia_reader_core advapi32 bcrypt comctl32 crypt32 d2d1 dwrite gdi32 ole32 shell32 user32 windowscodecs windowsapp winhttp ws2_32
+        PUBLIC dyslexia_reader_core advapi32 bcrypt comctl32 crypt32 d2d1 dwrite gdi32 ole32 oleaut32 shell32 user32 uiautomationcore windowscodecs windowsapp winhttp ws2_32
         PRIVATE nlohmann_json::nlohmann_json
     )
     target_compile_options(dyslexia_reader_windows PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4> $<$<CXX_COMPILER_ID:MSVC>:/permissive-> $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

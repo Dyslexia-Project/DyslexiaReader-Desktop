@@ -60,14 +60,15 @@ std::string read_json_file(const std::filesystem::path& path) {
         io_error("Opening JSON file", std::strerror(errno));
     }
     struct stat status {};
-    if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) ||
-        status.st_size < 0 ||
-        static_cast<std::uint64_t>(status.st_size) > kMaxJsonBytes) {
+    if (::fstat(fd, &status) != 0) {
         const int error = errno;
         ::close(fd);
-        io_error("Reading JSON file",
-                 error == 0 ? "not a regular file or exceeds 1 MiB"
-                            : std::strerror(error));
+        io_error("Reading JSON file", std::strerror(error));
+    }
+    if (!S_ISREG(status.st_mode) || status.st_size < 0 ||
+        static_cast<std::uint64_t>(status.st_size) > kMaxJsonBytes) {
+        ::close(fd);
+        io_error("Reading JSON file", "not a regular file or exceeds 1 MiB");
     }
     std::string contents;
     contents.resize(static_cast<std::size_t>(status.st_size));
@@ -140,9 +141,9 @@ void write_json_file_atomic(const std::filesystem::path& path,
     const auto temporary =
         path.string() + ".tmp." + std::to_string(static_cast<long long>(::getpid())) +
         "." + std::to_string(sequence.fetch_add(1));
-    const int fd = ::open(temporary.c_str(),
-                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
-                          S_IRUSR | S_IWUSR);
+    int fd = ::open(temporary.c_str(),
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                    S_IRUSR | S_IWUSR);
     if (fd < 0) {
         io_error("Creating temporary JSON file", std::strerror(errno));
     }
@@ -151,11 +152,15 @@ void write_json_file_atomic(const std::filesystem::path& path,
         if (::fsync(fd) != 0) {
             io_error("Flushing temporary JSON file", std::strerror(errno));
         }
-        if (::close(fd) != 0) {
+        const int closed = ::close(fd);
+        fd = -1;
+        if (closed != 0) {
             io_error("Closing temporary JSON file", std::strerror(errno));
         }
     } catch (...) {
-        ::close(fd);
+        if (fd >= 0) {
+            ::close(fd);
+        }
         ::unlink(temporary.c_str());
         throw;
     }
