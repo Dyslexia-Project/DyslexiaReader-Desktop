@@ -382,6 +382,69 @@ void test_cloud_speech_contract() {
     CHECK(!mismatch.sentenceTimingReliable);
     CHECK(mismatch.marks.empty());
 
+    // Offsets splitting a UTF-16 surrogate pair must disable timing rather than throwing.
+    platformTransport.enqueue_response({
+        200,
+        {},
+        R"({
+            "schemaVersion":1,
+            "provider":"cloud",
+            "voiceId":"en-US-Neural2-F",
+            "language":"en-US",
+            "speed":1.0,
+            "cacheHit":false,
+            "cacheHash":"0000000000000000000000000000000000000000000000000000000000000000",
+            "characterCount":2,
+            "audioMimeType":"audio/mpeg",
+            "audioBase64":"AQID",
+            "timingGranularity":"WORD_AND_SENTENCE",
+            "speechMarks":[
+                {"type":"word","start":0,"end":1,"time":0,"duration":100,"value":"\uD83D\uDC4B"}
+            ]
+        })"
+    });
+    const auto splitSurrogate = platform.synthesize(
+        CloudSpeechRequest{
+            u"\U0001F44B!",
+            std::nullopt,
+            "en-US-Neural2-F",
+            1.0F,
+            ""
+        }
+    );
+    CHECK(splitSurrogate.chunks.size() == 1);
+    CHECK(!splitSurrogate.wordTimingReliable);
+    CHECK(!splitSurrogate.sentenceTimingReliable);
+    CHECK(splitSurrogate.marks.empty());
+
+    // Malformed Platform v1 speech mark elements must throw ReaderError::NetworkFailed.
+    platformTransport.enqueue_response({
+        200,
+        {},
+        R"({
+            "schemaVersion":1,
+            "provider":"cloud",
+            "voiceId":"en-US-Neural2-F",
+            "language":"en-US",
+            "speed":1.0,
+            "cacheHit":false,
+            "cacheHash":"0000000000000000000000000000000000000000000000000000000000000000",
+            "characterCount":5,
+            "audioMimeType":"audio/mpeg",
+            "audioBase64":"AQID",
+            "timingGranularity":"WORD_AND_SENTENCE",
+            "speechMarks":[null]
+        })"
+    });
+    bool rejectedMalformedMark = false;
+    try {
+        (void)platform.synthesize(
+            CloudSpeechRequest{u"Salut", std::nullopt, "en-US-Neural2-F", 1.0F, ""});
+    } catch (const ReaderError& error) {
+        rejectedMalformedMark = error.code() == ReaderErrorCode::NetworkFailed;
+    }
+    CHECK(rejectedMalformedMark);
+
     // Invalid provisional responses must still be rejected.
     FakeHttpTransport badTransport;
 
